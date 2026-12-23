@@ -5,10 +5,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::*;
+use crate::glass;
+use crate::symbols::Sym;
 use crate::win::Surface;
 use crate::{Action, Env, MenuKind};
 
-pub const MB_H: f32 = 28.0;
 pub const APP_MENUS: [&str; 5] = ["File", "Edit", "View", "Window", "Help"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,14 +34,15 @@ pub struct MenuBar {
     key: String,
     show_t: f32,
     w: f32,
-    blur_dark: Option<bool>,
+    h: f32,
+    logo: Option<Icon>,
 }
 
 impl MenuBar {
     pub fn new(env: &Env) -> MenuBar {
         let w = (env.scr.mon.right - env.scr.mon.left) as f32 / env.scr.s;
         let mut m = MenuBar {
-            surf: Surface::new("MacWin Menu Bar", w, MB_H, env.scr.s, false),
+            surf: Surface::new("MacWin Menu Bar", w, env.mb_h, env.scr.s, false),
             hits: Vec::new(),
             open: None,
             hover: None,
@@ -48,7 +50,8 @@ impl MenuBar {
             key: String::new(),
             show_t: 1.0,
             w,
-            blur_dark: None,
+            h: env.mb_h,
+            logo: load_logo(env),
         };
         m.relayout(env);
         m
@@ -56,7 +59,8 @@ impl MenuBar {
 
     pub fn relayout(&mut self, env: &Env) {
         self.w = (env.scr.mon.right - env.scr.mon.left) as f32 / env.scr.s;
-        self.surf.resize(self.w, MB_H, env.scr.s);
+        self.h = env.mb_h;
+        self.surf.resize(self.w, self.h, env.scr.s);
         self.surf.x = env.scr.mon.left;
         self.surf.y = env.scr.mon.top;
         self.key.clear();
@@ -64,7 +68,7 @@ impl MenuBar {
 
     /// Physical height.
     pub fn height_px(env: &Env) -> i32 {
-        (MB_H * env.scr.s).round() as i32
+        (env.mb_h * env.scr.s).round() as i32
     }
 
     pub fn close_menu(&mut self) {
@@ -74,12 +78,8 @@ impl MenuBar {
 
     pub fn tick(&mut self, env: &mut Env, dt: f32) {
         let moving = approach(&mut self.show_t, if env.fullscreen { 0.0 } else { 1.0 }, dt, 12.0);
-        if self.blur_dark != Some(env.dark) {
-            self.blur_dark = Some(env.dark);
-            self.key.clear();
-        }
         let (lx, ly) = self.surf.local(env.cursor);
-        self.hover = if ly >= 0.0 && ly < MB_H {
+        self.hover = if ly >= 0.0 && ly < self.h {
             self.hits.iter().find(|(r, _)| r.contains(lx, ly)).map(|(_, h)| *h)
         } else {
             None
@@ -93,7 +93,7 @@ impl MenuBar {
             if env.cfg.menubar.show_seconds { c.sec } else { 0 },
             env.dark,
             env.battery,
-            env.vol.map(|v| v.1),
+            env.vol.map(|v| ((v.0 * 20.0) as i32, v.1)),
             env.sys.wifi,
             (self.open, self.hover, self.pressed),
             env.cc_open,
@@ -109,7 +109,7 @@ impl MenuBar {
             return;
         }
         self.paint(env);
-        self.surf.present(self.show_t, (-(1.0 - self.show_t) * MB_H * env.scr.s) as i32);
+        self.surf.present(self.show_t, (-(1.0 - self.show_t) * self.h * env.scr.s) as i32);
     }
 
     pub fn snapshot(&mut self, env: &Env) -> &tiny_skia::Pixmap {
@@ -118,28 +118,25 @@ impl MenuBar {
     }
 
     fn paint(&mut self, env: &Env) {
-        let dark = true;
-        let fg = if dark { WHITE.alpha(0.95) } else { Rgba(20, 20, 22, 255) };
-        let hl = if dark { WHITE.alpha(0.20) } else { BLACK.alpha(0.10) };
-        let w = self.w;
+        let dark = env.dark;
+        let fg = theme(dark).text;
+        let hl = if dark { WHITE.alpha(0.20) } else { BLACK.alpha(0.12) };
+        let (w, bar_h) = (self.w, self.h);
         let (open, hover, pressed) = (self.open, self.hover, self.pressed);
         let mut hits = Vec::new();
         let origin = (self.surf.x, self.surf.y);
+        let logo = self.logo.as_ref();
         let cv = &mut self.surf.cv;
         cv.clear();
-        // Glass bar: refracted wallpaper, light tint, soft sheen and a hairline at the bottom.
-        if let (Some(b), Some(path)) = (env.backdrop.as_deref(), rrect_path(0.0, 0.0, w, MB_H, 0.0)) {
-            cv.backdrop_fill(&b.pm, b.rect, origin, &path, 1.0);
-            cv.rrect(0.0, 0.0, w, MB_H, 0.0, BLACK.alpha(0.74));
-        } else {
-            cv.rrect(0.0, 0.0, w, MB_H, 0.0, if dark { Rgba(28, 28, 32, 230) } else { Rgba(246, 246, 250, 235) });
+        if let Some(path) = rrect_path(0.0, 0.0, w, bar_h, 0.0) {
+            glass::fill(cv, &env.glass.menubar, origin, &path, dark, 1.0);
         }
-        cv.rrect(0.0, MB_H - 1.0, w, 1.0, 0.0, if dark { WHITE.alpha(0.10) } else { WHITE.alpha(0.6) });
+        cv.rrect(0.0, bar_h - 1.0, w, 1.0, 0.0, if dark { WHITE.alpha(0.07) } else { BLACK.alpha(0.08) });
 
-        let cy = MB_H / 2.0;
+        let cy = bar_h / 2.0;
         let base = cy + 4.7;
         let item = |cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, x: f32, wd: f32, h: Hit| {
-            let r = Rect::new(x, 3.0, wd, MB_H - 6.0);
+            let r = Rect::new(x, 2.5, wd, bar_h - 5.0);
             if open == Some(h) || pressed == Some(h) {
                 cv.rrect(r.x, r.y, r.w, r.h, 5.0, hl);
             } else if hover == Some(h) {
@@ -151,7 +148,10 @@ impl MenuBar {
         // Left: ⌘, app name (bold), app menus.
         let mut x = 10.0;
         item(cv, &mut hits, x, 30.0, Hit::Logo);
-        cv.text(x + 15.0, base + 1.0, "⌘", 15.0, W::Semibold, fg, Align::Center);
+        match logo {
+            Some(img) => cv.icon(img, x + 6.0, cy - 9.0, 18.0, 1.0),
+            None => cv.sym(x + 15.0, cy, Sym::Command, 17.0, fg),
+        }
         x += 34.0;
         let name = cv.elide(&env.active_name, 13.5, W::Bold, 220.0);
         let nw = cv.measure(&name, 13.5, W::Bold);
@@ -188,25 +188,27 @@ impl MenuBar {
         rx -= 34.0;
         item(cv, &mut hits, rx, 32.0, Hit::Cc);
         if env.cc_open {
-            cv.rrect(rx, 3.0, 32.0, MB_H - 6.0, 5.0, hl);
+            cv.rrect(rx, 3.0, 32.0, bar_h - 6.0, 5.0, hl);
         }
-        cc_glyph(cv, rx + 16.0, cy, fg);
+        cv.sym(rx + 16.0, cy, Sym::Toggles, 18.0, fg);
 
-        rx -= 32.0;
-        item(cv, &mut hits, rx, 30.0, Hit::Search);
-        cv.glyph(rx + 15.0, cy, '\u{E721}', 13.0, fg);
+        if mb.show_search {
+            rx -= 32.0;
+            item(cv, &mut hits, rx, 30.0, Hit::Search);
+            cv.sym(rx + 15.0, cy, Sym::Search, 16.0, fg);
+        }
 
-        if env.sys.wifi.is_some() {
+        if env.sys.wifi.is_some() && mb.show_wifi {
             rx -= 32.0;
             item(cv, &mut hits, rx, 30.0, Hit::Wifi);
             let on = env.sys.wifi == Some(true);
-            cv.glyph(rx + 15.0, cy, if on { ico::WIFI } else { '\u{F384}' }, 14.0, if on { fg } else { fg.alpha(0.45) });
+            cv.sym(rx + 15.0, cy, if on { Sym::Wifi } else { Sym::WifiOff }, 18.5, if on { fg } else { fg.alpha(0.45) });
         }
 
-        if let Some((_, muted)) = env.vol {
+        if let Some((v, muted)) = env.vol.filter(|_| mb.show_volume) {
             rx -= 32.0;
             item(cv, &mut hits, rx, 30.0, Hit::Volume);
-            cv.glyph(rx + 15.0, cy, if muted { ico::MUTE } else { ico::VOLUME }, 14.0, fg);
+            cv.sym(rx + 15.0, cy, Sym::speaker(v, muted), 18.0, fg);
         }
 
         if let Some(b) = env.battery {
@@ -233,11 +235,19 @@ impl MenuBar {
         match msg {
             WM_LBUTTONDOWN => {
                 self.pressed = hit;
+                let was_open = self.open;
+                if was_open.is_some() && (was_open == hit || !matches!(hit, Some(Hit::Logo | Hit::App | Hit::Menu(_)))) {
+                    env.actions.push(Action::ClosePopup);
+                    if was_open == hit {
+                        self.pressed = None;
+                        return;
+                    }
+                }
                 let Some(h) = hit else { return };
                 let r = self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| *r).unwrap();
                 let s = env.scr.s;
                 let px = self.surf.x + (r.x * s) as i32;
-                let py = self.surf.y + (MB_H * s) as i32;
+                let py = self.surf.y + ((self.h + 1.0) * s) as i32;
                 let menu = match h {
                     Hit::Logo => Some(MenuKind::System),
                     Hit::App => Some(MenuKind::AppName),
@@ -245,11 +255,9 @@ impl MenuBar {
                     _ => None,
                 };
                 if let Some(m) = menu {
-                    // Show the highlight before the (modal) menu opens.
                     self.open = Some(h);
                     self.pressed = None;
-                    self.paint(env);
-                    self.surf.present(1.0, 0);
+                    self.key.clear();
                     env.actions.push(Action::PopupMenu(m, px, py));
                 }
             }
@@ -271,21 +279,32 @@ impl MenuBar {
             _ => {}
         }
     }
+
+    /// With a menu open, moving to another title switches menus like on macOS.
+    pub fn slide(&mut self, env: &mut Env) {
+        let Some(h) = self.hover.filter(|h| self.open.is_some() && Some(*h) != self.open) else { return };
+        if matches!(h, Hit::Logo | Hit::App | Hit::Menu(_)) {
+            let (lx, ly) = self.surf.local(env.cursor);
+            self.mouse(env, WM_LBUTTONDOWN, lx, ly);
+        }
+    }
+
+    /// For `--snapshot`: pretend a menu is open.
+    pub fn demo_open(&mut self) {
+        self.open = Some(Hit::Logo);
+    }
+}
+
+/// Optional logo.png in the icons folder replaces the ⌘ symbol.
+fn load_logo(env: &Env) -> Option<Icon> {
+    let f = format!("{}\\logo.png", crate::config::expand_env(&env.cfg.dock.icons_dir));
+    std::path::Path::new(&f).exists().then(|| crate::util::load_icon(&f, 128, true).map(Icon::new)).flatten()
 }
 
 fn short_date(c: &crate::util::Clock) -> String {
     const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     format!("{} {} {}", D[(c.wday as usize).min(6)], c.day, M[(c.month as usize).clamp(1, 12) - 1])
-}
-
-fn cc_glyph(cv: &mut Canvas, cx: f32, cy: f32, c: Rgba) {
-    let (w, h) = (15.0, 5.6);
-    let x = cx - w / 2.0;
-    cv.rrect_stroke(x + 0.5, cy - 7.0 + 0.5, w - 1.0, h - 1.0, h / 2.0, 1.1, c);
-    cv.circle(x + h / 2.0, cy - 7.0 + h / 2.0, 1.6, c);
-    cv.rrect(x, cy + 1.4, w, h, h / 2.0, c);
-    cv.circle(x + w - h / 2.0, cy + 1.4 + h / 2.0, 1.6, Rgba(128, 128, 128, 255));
 }
 
 fn battery(cv: &mut Canvas, x: f32, y: f32, pct: u8, charging: bool, fg: Rgba) {

@@ -2,32 +2,169 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Config {
     #[serde(default)]
     pub version: u32,
+    /// Where the user is: shared by everything that needs it (weather, prayer times, ...).
+    #[serde(default)]
+    pub location: LocationCfg,
+    #[serde(default)]
+    pub appearance: AppearanceCfg,
+    #[serde(default)]
+    pub glass: GlassSet,
     #[serde(default)]
     pub dock: DockCfg,
     #[serde(default)]
     pub menubar: MenubarCfg,
     #[serde(default)]
+    pub notch: NotchCfg,
+    #[serde(default)]
+    pub control_center: ControlCfg,
+    #[serde(default)]
     pub weather: WeatherCfg,
+    /// Size for new widgets, and the last size chosen for all of them.
+    #[serde(default = "widget_size")]
+    pub widget_size: f32,
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     #[serde(default)]
     pub apps: Vec<AppEntry>,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+impl Default for Config {
+    fn default() -> Self {
+        toml::from_str("").expect("every field has a default")
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct AppearanceCfg {
+    /// "system" follows the Windows theme, or force "light" / "dark".
+    pub theme: String,
+    /// blue | purple | pink | red | orange | yellow | green | graphite
+    pub accent: String,
+    /// "inter" (bundled, close to the macOS system font) or "segoe".
+    pub font: String,
+    /// Colour strength of the blurred wallpaper in percent (100 = unchanged).
+    pub vibrancy: f32,
+    /// Shadow strength in percent.
+    pub shadow: f32,
+}
+
+impl Default for AppearanceCfg {
+    fn default() -> Self {
+        AppearanceCfg { theme: "system".into(), accent: "blue".into(), font: "inter".into(), vibrancy: 130.0, shadow: 100.0 }
+    }
+}
+
+/// Glass material of one kind of surface, both in percent.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct GlassCfg {
+    /// 0 = perfectly clear wallpaper, 100 = maximum blur.
+    pub blur: f32,
+    /// Tint strength: 0 = fully transparent glass, 100 = solid.
+    pub opacity: f32,
+}
+
+impl Default for GlassCfg {
+    fn default() -> Self {
+        GlassCfg { blur: 50.0, opacity: 65.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(default)]
+pub struct GlassSet {
+    pub dock: GlassCfg,
+    pub menubar: GlassCfg,
+    pub control_center: GlassCfg,
+    pub notch: GlassCfg,
+    pub menus: GlassCfg,
+    pub widgets: GlassCfg,
+}
+
+impl Default for GlassSet {
+    fn default() -> Self {
+        let g = |blur: f32, opacity: f32| GlassCfg { blur, opacity };
+        GlassSet {
+            dock: g(45.0, 45.0),
+            menubar: g(55.0, 60.0),
+            control_center: g(60.0, 65.0),
+            notch: g(60.0, 100.0),
+            menus: g(60.0, 78.0),
+            widgets: g(55.0, 62.0),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct NotchCfg {
+    /// "notch" = attached to the top edge like a MacBook, "island" = floating pill.
+    pub style: String,
+    /// Resting width in logical pixels.
+    pub width: f32,
+    pub show_weather: bool,
+    pub show_battery: bool,
+    /// Expand when the mouse rests on it (otherwise only on click).
+    pub expand_on_hover: bool,
+    /// Show volume changes in the notch.
+    pub volume_hud: bool,
+    /// Greet with an animated "hello" when MacWin starts.
+    pub hello: bool,
+    /// Announce the new track when the song changes.
+    pub track_hud: bool,
+}
+
+impl Default for NotchCfg {
+    fn default() -> Self {
+        NotchCfg {
+            style: "notch".into(),
+            width: 220.0,
+            show_weather: true,
+            show_battery: true,
+            expand_on_hover: true,
+            volume_hud: true,
+            hello: true,
+            track_hud: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct ControlCfg {
+    pub show_display: bool,
+    pub show_sound: bool,
+    pub show_media: bool,
+    pub show_battery: bool,
+}
+
+impl Default for ControlCfg {
+    fn default() -> Self {
+        ControlCfg { show_display: true, show_sound: true, show_media: true, show_battery: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct DockCfg {
     /// Icon size in logical pixels.
     pub icon_size: f32,
     /// Maximum hover magnification (1.0 = off).
     pub magnification: f32,
-    /// "mac" = Windows icons placed on macOS-style squircle tiles, "native" = as-is.
+    /// "floating" = macOS today, "attached" = sits on the screen edge, "full" = edge to edge.
+    pub style: String,
+    /// Space between icons.
+    pub spacing: f32,
+    /// Corner radius of the Dock panel.
+    pub corner_radius: f32,
+    /// "mac" = macOS-style icons (built-in artwork, others on squircle tiles), "native" = as-is.
     pub icon_style: String,
     /// Folder with custom icons: <app name>.png / <process>.png override the app icon.
     pub icons_dir: String,
@@ -50,6 +187,9 @@ impl Default for DockCfg {
         DockCfg {
             icon_size: 50.0,
             magnification: 1.7,
+            style: "floating".into(),
+            spacing: 6.0,
+            corner_radius: 22.0,
             icon_style: "mac".into(),
             icons_dir: r"%APPDATA%\MacWin\icons".into(),
             show_launchpad: true,
@@ -64,10 +204,15 @@ impl Default for DockCfg {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct MenubarCfg {
     pub enabled: bool,
+    /// Bar height in logical pixels.
+    pub height: f32,
+    pub show_wifi: bool,
+    pub show_volume: bool,
+    pub show_search: bool,
     pub show_battery_percent: bool,
     pub show_date: bool,
     pub show_seconds: bool,
@@ -76,43 +221,99 @@ pub struct MenubarCfg {
 
 impl Default for MenubarCfg {
     fn default() -> Self {
-        MenubarCfg { enabled: true, show_battery_percent: true, show_date: true, show_seconds: false, use_24h: true }
+        MenubarCfg {
+            enabled: true,
+            height: 28.0,
+            show_wifi: true,
+            show_volume: true,
+            show_search: true,
+            show_battery_percent: true,
+            show_date: true,
+            show_seconds: false,
+            use_24h: true,
+        }
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
+#[derive(Default)]
 pub struct WeatherCfg {
-    pub city: String,
-    pub latitude: f64,
-    pub longitude: f64,
     pub fahrenheit: bool,
 }
 
-impl Default for WeatherCfg {
+/// The one location MacWin knows about. `city` is only a label: the coordinates count, so any
+/// place can be entered in config.toml.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct LocationCfg {
+    pub city: String,
+    pub latitude: f64,
+    pub longitude: f64,
+}
+
+impl Default for LocationCfg {
     fn default() -> Self {
-        WeatherCfg { city: "Jakarta".into(), latitude: -6.2088, longitude: 106.8456, fahrenheit: false }
+        let (city, latitude, longitude) = CITIES[0];
+        LocationCfg { city: city.into(), latitude, longitude }
     }
 }
 
-pub const WIDGET_KINDS: [(&str, &str); 5] = [
+pub const CITIES: [(&str, f64, f64); 22] = [
+    ("Jakarta", -6.2088, 106.8456),
+    ("Bandung", -6.9175, 107.6191),
+    ("Surabaya", -7.2575, 112.7521),
+    ("Yogyakarta", -7.7956, 110.3695),
+    ("Semarang", -6.9667, 110.4167),
+    ("Medan", 3.5952, 98.6722),
+    ("Makassar", -5.1477, 119.4327),
+    ("Denpasar", -8.6705, 115.2126),
+    ("Balikpapan", -1.2379, 116.8529),
+    ("Palembang", -2.9761, 104.7754),
+    ("Pekanbaru", 0.5071, 101.4478),
+    ("Banda Aceh", 5.5483, 95.3238),
+    ("Padang", -0.9471, 100.4172),
+    ("Malang", -7.9666, 112.6326),
+    ("Mataram", -8.5833, 116.1167),
+    ("Jayapura", -2.5337, 140.7181),
+    ("Mecca", 21.3891, 39.8579),
+    ("Singapore", 1.3521, 103.8198),
+    ("Kuala Lumpur", 3.1390, 101.6869),
+    ("Tokyo", 35.6762, 139.6503),
+    ("London", 51.5072, -0.1276),
+    ("New York", 40.7128, -74.0060),
+];
+
+pub const WIDGET_KINDS: [(&str, &str); 6] = [
     ("clock", "Clock"),
     ("calendar", "Calendar"),
     ("weather", "Weather"),
     ("battery", "Batteries"),
     ("system", "System Monitor"),
+    ("prayer", "Prayer Times"),
 ];
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct WidgetCfg {
-    /// clock | calendar | weather | battery | system
+    /// clock | calendar | weather | battery | system | prayer
     pub kind: String,
     /// Position in logical pixels from the top-left of the primary monitor.
     pub x: f32,
     pub y: f32,
+    /// Side length in logical pixels (widgets are always square).
+    #[serde(default = "widget_size")]
+    pub size: f32,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+pub const WIDGET_SIZE: f32 = 164.0;
+pub const WIDGET_MIN: f32 = 110.0;
+pub const WIDGET_MAX: f32 = 400.0;
+
+fn widget_size() -> f32 {
+    WIDGET_SIZE
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct AppEntry {
     pub name: String,
     /// Executable, shortcut (.lnk), URI (ms-settings:) or `shell:AppsFolder\<AUMID>`.
@@ -173,13 +374,14 @@ fn app(name: &str, path: &str, process: &str) -> AppEntry {
 }
 
 pub fn default_widgets() -> Vec<WidgetCfg> {
-    let w = |kind: &str, x: f32, y: f32| WidgetCfg { kind: kind.into(), x, y };
+    let w = |kind: &str, x: f32, y: f32| WidgetCfg { kind: kind.into(), x, y, size: WIDGET_SIZE };
     vec![
         w("clock", 24.0, 52.0),
         w("calendar", 200.0, 52.0),
         w("weather", 24.0, 228.0),
         w("battery", 200.0, 228.0),
         w("system", 24.0, 404.0),
+        w("prayer", 200.0, 404.0),
     ]
 }
 
@@ -217,30 +419,48 @@ fn default_config() -> Config {
     ));
     Config {
         version: VERSION,
-        dock: DockCfg::default(),
-        menubar: MenubarCfg::default(),
-        weather: WeatherCfg::default(),
         widgets: default_widgets(),
         apps,
+        ..Default::default()
     }
+}
+
+/// Parse a config file; the flag tells whether it came from an older version.
+fn parse(text: &str) -> Result<(Config, bool), toml::de::Error> {
+    let mut c = toml::from_str::<Config>(text)?;
+    let upgraded = c.version < VERSION;
+    if c.version < 2 {
+        c.widgets = default_widgets();
+    }
+    if c.version < 3 {
+        // The location used to live in [weather].
+        #[derive(Deserialize)]
+        struct Old {
+            weather: Option<LocationCfg>,
+        }
+        if let Some(w) = toml::from_str::<Old>(text).ok().and_then(|o| o.weather) {
+            c.location = w;
+        }
+    }
+    c.version = VERSION;
+    Ok((c, upgraded))
 }
 
 pub fn load() -> Config {
     let _ = std::fs::create_dir_all(expand_env(&DockCfg::default().icons_dir));
     let p = path();
     if let Ok(text) = std::fs::read_to_string(&p) {
-        match toml::from_str::<Config>(&text) {
-            Ok(mut c) => {
-                if c.version < VERSION {
-                    // Upgrade older configs: keep the user's apps, adopt the new defaults.
-                    c.version = VERSION;
-                    c.widgets = default_widgets();
+        match parse(&text) {
+            Ok((c, upgraded)) => {
+                if upgraded {
                     save(&c);
                 }
                 return c;
             }
             Err(e) => {
                 eprintln!("config error in {}: {e}", p.display());
+                // The next change made in Settings overwrites the file: keep the broken one.
+                let _ = std::fs::copy(&p, p.with_extension("toml.bak"));
                 return default_config();
             }
         }
@@ -253,9 +473,48 @@ pub fn load() -> Config {
 pub fn save(c: &Config) {
     let _ = std::fs::create_dir_all(dir());
     if let Ok(text) = toml::to_string_pretty(c) {
-        let header = "# MacWin configuration. Most options are also in the menu bar: click the ⌘ menu > MacWin Settings.\n\
-                      # After editing by hand: menu > Reload MacWin.\n\
+        let header = "# MacWin configuration. Most options are also in the menu bar: click the ⌘ menu > MacWin Settings…\n\
+                      # After editing by hand: Settings > General > Reload MacWin.\n\
                       # app path may be an .exe, .lnk, URI (ms-settings:) or shell:AppsFolder\\<AUMID>.\n\n";
         let _ = std::fs::write(path(), format!("{header}{text}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mut c = Config { version: VERSION, widgets: default_widgets(), ..Default::default() };
+        c.glass.dock.blur = 12.0;
+        c.notch.style = "island".into();
+        let text = toml::to_string_pretty(&c).unwrap();
+        let (back, upgraded) = parse(&text).unwrap();
+        assert!(!upgraded);
+        assert!(back == c);
+    }
+
+    #[test]
+    fn v2_keeps_user_settings_and_gains_defaults() {
+        let old = "version = 2\n[dock]\nicon_size = 64.0\n[menubar]\nshow_seconds = true\n[[widgets]]\nkind = \"clock\"\nx = 8.0\ny = 16.0\n[weather]\ncity = \"Bandung\"\nlatitude = -6.9175\nlongitude = 107.6191\nfahrenheit = true\n";
+        let (c, upgraded) = parse(old).unwrap();
+        assert!(upgraded);
+        assert_eq!(c.version, VERSION);
+        assert_eq!(c.dock.icon_size, 64.0);
+        assert!(c.menubar.show_seconds);
+        assert_eq!(c.widgets.len(), 1);
+        assert_eq!(c.widgets[0].size, WIDGET_SIZE);
+        assert_eq!(c.location.city, "Bandung");
+        assert!(c.weather.fahrenheit);
+        assert_eq!(c.appearance.theme, "system");
+        assert!(c.glass == GlassSet::default());
+    }
+
+    #[test]
+    fn partial_glass_table_is_accepted() {
+        let (c, _) = parse("version = 3\n[glass.dock]\nblur = 10.0\n").unwrap();
+        assert_eq!(c.glass.dock.blur, 10.0);
+        assert!(c.glass.menubar == GlassSet::default().menubar);
     }
 }

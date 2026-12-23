@@ -1,14 +1,18 @@
 //! macOS-style desktop widgets (Sonoma): clock, calendar, weather, batteries, system monitor.
-//! Each widget is its own window sitting just above the desktop; drag to move, right-click for options.
+//! Each widget is its own window sitting just above the desktop: drag to move, drag the
+//! bottom-right corner to resize (always square), right-click for options.
+//! Widgets are laid out on a fixed SIZE grid; resizing only changes the canvas scale.
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::WidgetCfg;
+use crate::config::{WidgetCfg, WIDGET_MAX, WIDGET_MIN};
 use crate::gfx::*;
 use crate::glass;
+use crate::prayer;
+use crate::symbols::Sym;
 use crate::sys::Weather;
 use crate::win::Surface;
 use crate::{Action, Env, MenuKind};
@@ -25,31 +29,74 @@ pub struct Widget {
     drag: Option<(i32, i32)>,
     down_at: (i32, i32),
     moved: bool,
+    /// Side length in logical pixels.
+    size: f32,
+    resizing: bool,
+    /// While resizing: top-left corner of the card (physical) and pointer-to-edge offset.
+    anchor: (f32, f32, f32),
+    near_corner: bool,
 }
 
 impl Widget {
     pub fn new(env: &Env, idx: usize, cfg: &WidgetCfg) -> Widget {
+        let mut w = Widget {
+            surf: Surface::create("MacWin Widget", 1.0, 1.0, 1.0, false, false),
+            idx,
+            kind: cfg.kind.clone(),
+            key: String::new(),
+            drag: None,
+            down_at: (0, 0),
+            moved: false,
+            size: 0.0,
+            resizing: false,
+            anchor: (0.0, 0.0, 0.0),
+            near_corner: false,
+        };
+        w.configure(env, cfg);
+        w
+    }
+
+    /// Adopt position and size from the config.
+    pub fn configure(&mut self, env: &Env, cfg: &WidgetCfg) {
+        self.set_size(env, cfg.size);
         let s = env.scr.s;
-        let mut surf = Surface::create("MacWin Widget", SIZE + 2.0 * M, SIZE + 2.0 * M, s, false, false);
-        surf.x = env.scr.mon.left + ((cfg.x - M) * s).round() as i32;
-        surf.y = env.scr.mon.top + ((cfg.y - M) * s).round() as i32;
-        Widget { surf, idx, kind: cfg.kind.clone(), key: String::new(), drag: None, down_at: (0, 0), moved: false }
+        let m = M * self.size / SIZE;
+        self.surf.x = env.scr.mon.left + ((cfg.x - m) * s).round() as i32;
+        self.surf.y = env.scr.mon.top + ((cfg.y - m) * s).round() as i32;
+        self.key.clear();
+    }
+
+    fn set_size(&mut self, env: &Env, size: f32) {
+        let size = size.clamp(WIDGET_MIN, WIDGET_MAX);
+        if size != self.size {
+            self.size = size;
+            self.surf.resize(SIZE + 2.0 * M, SIZE + 2.0 * M, env.scr.s * size / SIZE);
+        }
+    }
+
+    fn at_corner(&self, p: (i32, i32)) -> bool {
+        let (x, y) = self.surf.local(p);
+        let e = M + SIZE;
+        (e - 26.0..=e).contains(&x) && (e - 26.0..=e).contains(&y)
     }
 
     pub fn tick(&mut self, env: &mut Env) {
         if self.drag.is_some() {
             return;
         }
+        self.near_corner = self.at_corner(env.cursor);
         let c = &env.clock;
         let key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
+            self.near_corner,
             env.bd_gen,
             env.dark,
             env.scr.s,
             match self.kind.as_str() {
                 "clock" => format!("{}:{}:{}", c.h, c.m, c.sec),
                 "calendar" => format!("{}-{}-{}", c.year, c.month, c.day),
-                "weather" => format!("{:?}{}", env.sys.weather, env.cfg.weather.city),
+                "weather" => format!("{:?}{}", env.sys.weather, env.cfg.location.city),
+                "prayer" => format!("{}{}{:?}", c.hm(), env.cfg.location.city, env.sys.weather.as_ref().map(|w| w.utc_offset)),
                 "battery" => format!("{:?}", env.battery),
                 "system" => format!("{:.0}{:.0}", env.stats.0 * 100.0, env.stats.1 * 100.0),
                 _ => String::new(),
@@ -83,10 +130,16 @@ impl Widget {
             "weather" => weather(cv, env, o),
             "battery" => batteries(cv, env, o),
             "system" => system(cv, env, o),
+            "prayer" => prayers(cv, env, o),
             _ => {
                 cv.rrect(M, M, SIZE, SIZE, R, Rgba(60, 60, 64, 230));
                 cv.text(M + SIZE / 2.0, M + SIZE / 2.0, &self.kind, 13.0, W::Regular, WHITE, Align::Center);
             }
+        }
+        if self.near_corner || self.resizing {
+            // Resize grip hugging the corner, like the one on macOS windows.
+            let e = M + SIZE;
+            cv.arc(e - R, e - R, R - 6.0, std::f32::consts::FRAC_PI_2 + 0.25, std::f32::consts::FRAC_PI_2 - 0.5, 3.4, theme(env.dark).text.alpha(0.55));
         }
     }
 
@@ -97,6 +150,11 @@ impl Widget {
                 self.drag = Some((c.0 - self.surf.x, c.1 - self.surf.y));
                 self.down_at = c;
                 self.moved = false;
+                self.resizing = self.at_corner(c);
+                let s = env.scr.s;
+                let m = M * self.size / SIZE * s;
+                let (ax, ay) = (self.surf.x as f32 + m, self.surf.y as f32 + m);
+                self.anchor = (ax, ay, self.size - (c.0 as f32 - ax).max(c.1 as f32 - ay) / s);
                 unsafe {
                     SetCapture(self.surf.hwnd);
                 }
@@ -106,7 +164,14 @@ impl Widget {
                     if (c.0 - self.down_at.0).abs() + (c.1 - self.down_at.1).abs() > 4 {
                         self.moved = true;
                     }
-                    if self.moved {
+                    if self.moved && self.resizing {
+                        // The larger movement decides, both sides follow: always square.
+                        let s = env.scr.s;
+                        let (ax, ay, grab) = self.anchor;
+                        self.resize_at(env, (c.0 as f32 - ax).max(c.1 as f32 - ay) / s + grab);
+                        self.paint(env);
+                        self.surf.present(1.0, 0);
+                    } else if self.moved {
                         self.surf.x = c.0 - ox;
                         self.surf.y = c.1 - oy;
                         self.paint(env);
@@ -120,15 +185,19 @@ impl Widget {
                         let _ = ReleaseCapture();
                     }
                     let s = env.scr.s;
-                    if self.moved {
+                    if std::mem::take(&mut self.resizing) && self.moved {
+                        self.resize_at(env, (self.size / 4.0).round() * 4.0);
+                        self.report(env);
+                    } else if self.moved {
                         // Snap to an 8px grid.
-                        let lx = ((self.surf.x - env.scr.mon.left) as f32 / s + M) / 8.0;
-                        let ly = ((self.surf.y - env.scr.mon.top) as f32 / s + M) / 8.0;
-                        let (lx, ly) = (lx.round() * 8.0, ly.round() * 8.0);
-                        self.surf.x = env.scr.mon.left + ((lx - M) * s).round() as i32;
-                        self.surf.y = env.scr.mon.top + ((ly - M) * s).round() as i32;
+                        let m = M * self.size / SIZE;
+                        let snap = |v: f32| (v / 8.0).round() * 8.0 - m;
+                        let lx = snap((self.surf.x - env.scr.mon.left) as f32 / s + m);
+                        let ly = snap((self.surf.y - env.scr.mon.top) as f32 / s + m);
+                        self.surf.x = env.scr.mon.left + (lx * s).round() as i32;
+                        self.surf.y = env.scr.mon.top + (ly * s).round() as i32;
                         self.surf.present(1.0, 0);
-                        env.actions.push(Action::WidgetMoved(self.idx, lx, ly));
+                        self.report(env);
                     } else {
                         let target = match self.kind.as_str() {
                             "clock" => "ms-clock:",
@@ -136,6 +205,7 @@ impl Widget {
                             "weather" => "msnweather://forecast",
                             "battery" => "ms-settings:batterysaver",
                             "system" => "taskmgr.exe",
+                            "prayer" => "ms-clock:",
                             _ => "",
                         };
                         if !target.is_empty() {
@@ -148,28 +218,42 @@ impl Widget {
             _ => {}
         }
     }
+
+    /// Resize keeping the card's top-left corner where it was when the drag started.
+    fn resize_at(&mut self, env: &Env, size: f32) {
+        self.set_size(env, size);
+        let m = M * self.size / SIZE * env.scr.s;
+        self.surf.x = (self.anchor.0 - m).round() as i32;
+        self.surf.y = (self.anchor.1 - m).round() as i32;
+        self.key.clear();
+    }
+
+    /// Tell the app the new position and size.
+    fn report(&mut self, env: &mut Env) {
+        let s = env.scr.s;
+        let m = M * self.size / SIZE;
+        let x = ((self.surf.x - env.scr.mon.left) as f32 / s + m).round();
+        let y = ((self.surf.y - env.scr.mon.top) as f32 / s + m).round();
+        env.actions.push(Action::WidgetMoved(self.idx, x, y, self.size));
+    }
 }
 
 fn bg(cv: &mut Canvas, env: &Env, o: (i32, i32)) -> (Rgba, Rgba) {
-    let dark = true;
-    glass::rrect(cv, env.backdrop.as_deref(), o, M, M, SIZE, SIZE, R, dark, glass::Tint::Regular);
-    if dark {
-        (WHITE, WHITE.alpha(0.6))
-    } else {
-        (Rgba(22, 22, 24, 255), BLACK.alpha(0.55))
-    }
+    glass::rrect(cv, &env.glass.widgets, o, M, M, SIZE, SIZE, R, env.dark);
+    let t = theme(env.dark);
+    (t.text, t.sub)
 }
 
 // ---------------------------------------------------------------- clock
 
 fn clock(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
-    let dark = true;
+    let dark = env.dark;
     let (face, ink, sub) = if dark {
         (Rgba(28, 28, 30, 246), WHITE, WHITE.alpha(0.5))
     } else {
         (Rgba(255, 255, 255, 248), Rgba(20, 20, 22, 255), BLACK.alpha(0.45))
     };
-    glass::rrect(cv, env.backdrop.as_deref(), o, M, M, SIZE, SIZE, R, dark, glass::Tint::Regular);
+    bg(cv, env, o);
     let (cx, cy) = (M + SIZE / 2.0, M + SIZE / 2.0);
     let r = SIZE / 2.0 - 10.0;
     cv.circle(cx, cy, r, face);
@@ -274,10 +358,7 @@ fn sun(cv: &mut Canvas, cx: f32, cy: f32, r: f32) {
     cv.circle(cx, cy, r, c);
 }
 
-fn moon(cv: &mut Canvas, cx: f32, cy: f32, r: f32, bg: Rgba) {
-    cv.circle(cx, cy, r, Rgba(236, 236, 245, 255));
-    cv.circle(cx + r * 0.55, cy - r * 0.35, r * 0.85, bg);
-}
+const MOON: Rgba = Rgba(255, 226, 140, 255);
 
 fn cloud(cv: &mut Canvas, cx: f32, cy: f32, w: f32, c: Rgba) {
     let h = w * 0.36;
@@ -286,7 +367,7 @@ fn cloud(cv: &mut Canvas, cx: f32, cy: f32, w: f32, c: Rgba) {
     cv.circle(cx + w * 0.16, cy - h * 0.35, w * 0.18, c);
 }
 
-pub fn weather_icon(cv: &mut Canvas, cx: f32, cy: f32, size: f32, code: i32, day: bool, bgc: Rgba) {
+pub fn weather_icon(cv: &mut Canvas, cx: f32, cy: f32, size: f32, code: i32, day: bool) {
     let white = WHITE;
     let grey = Rgba(210, 214, 224, 255);
     match code {
@@ -294,14 +375,14 @@ pub fn weather_icon(cv: &mut Canvas, cx: f32, cy: f32, size: f32, code: i32, day
             if day {
                 sun(cv, cx, cy, size * 0.28)
             } else {
-                moon(cv, cx, cy, size * 0.34, bgc)
+                cv.sym(cx, cy, Sym::Moon, size * 0.8, MOON)
             }
         }
         2 => {
             if day {
                 sun(cv, cx - size * 0.14, cy - size * 0.12, size * 0.2);
             } else {
-                moon(cv, cx - size * 0.14, cy - size * 0.12, size * 0.24, bgc);
+                cv.sym(cx - size * 0.14, cy - size * 0.14, Sym::Moon, size * 0.6, MOON);
             }
             cloud(cv, cx + size * 0.06, cy + size * 0.12, size * 0.7, white);
         }
@@ -338,36 +419,29 @@ pub fn weather_icon(cv: &mut Canvas, cx: f32, cy: f32, size: f32, code: i32, day
 
 fn weather(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let w: Option<&Weather> = env.sys.weather.as_ref();
-    let day = w.map_or(true, |w| w.is_day);
-    let (top, bot) = if day {
-        (Rgba(76, 152, 232, 250), Rgba(40, 104, 196, 250))
-    } else {
-        (Rgba(36, 46, 86, 250), Rgba(14, 18, 40, 250))
-    };
-    let _ = (top, bot);
-    glass::rrect(cv, env.backdrop.as_deref(), o, M, M, SIZE, SIZE, R, true, glass::Tint::Regular);
-    let city = env.cfg.weather.city.clone();
-    cv.text_fit(M + 14.0, M + 26.0, &city, 13.5, W::Semibold, WHITE, SIZE - 28.0);
+    let (fg, sub) = bg(cv, env, o);
+    let city = env.cfg.location.city.clone();
+    cv.text_fit(M + 14.0, M + 26.0, &city, 13.5, W::Semibold, fg, SIZE - 28.0);
     let f = env.cfg.weather.fahrenheit;
     let conv = |c: f32| if f { c * 9.0 / 5.0 + 32.0 } else { c };
     match w {
         Some(w) => {
-            cv.text(M + 13.0, M + 70.0, &format!("{:.0}°", conv(w.temp)), 40.0, W::Regular, WHITE, Align::Left);
-            weather_icon(cv, M + SIZE - 34.0, M + 92.0, 30.0, w.code, w.is_day, Rgba(30, 30, 32, 255));
-            cv.text(M + 14.0, M + SIZE - 32.0, condition(w.code), 12.0, W::Semibold, WHITE, Align::Left);
+            cv.text(M + 13.0, M + 70.0, &format!("{:.0}°", conv(w.temp)), 40.0, W::Regular, fg, Align::Left);
+            weather_icon(cv, M + SIZE - 34.0, M + 92.0, 30.0, w.code, w.is_day);
+            cv.text(M + 14.0, M + SIZE - 32.0, condition(w.code), 12.0, W::Semibold, fg, Align::Left);
             cv.text(
                 M + 14.0,
                 M + SIZE - 15.0,
                 &format!("H:{:.0}° L:{:.0}°", conv(w.high), conv(w.low)),
                 12.0,
                 W::Semibold,
-                WHITE.alpha(0.85),
+                sub,
                 Align::Left,
             );
         }
         None => {
-            cv.text(M + 14.0, M + 70.0, "--°", 40.0, W::Regular, WHITE.alpha(0.8), Align::Left);
-            cv.text(M + 14.0, M + SIZE - 15.0, "Loading weather…", 11.5, W::Regular, WHITE.alpha(0.8), Align::Left);
+            cv.text(M + 14.0, M + 70.0, "--°", 40.0, W::Regular, sub, Align::Left);
+            cv.text(M + 14.0, M + SIZE - 15.0, "Loading weather…", 11.5, W::Regular, sub, Align::Left);
         }
     }
 }
@@ -381,7 +455,7 @@ fn ring(cv: &mut Canvas, cx: f32, cy: f32, r: f32, v: f32, w: f32, track: Rgba, 
 
 fn batteries(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
-    let track = if true { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
+    let track = theme(env.dark).fill;
     let (cx, cy) = (M + SIZE / 2.0, M + 70.0);
     match env.battery {
         Some(b) => {
@@ -419,7 +493,7 @@ fn laptop(cv: &mut Canvas, cx: f32, cy: f32, c: Rgba) {
 
 fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
-    let track = if true { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
+    let track = theme(env.dark).fill;
     cv.text(M + 14.0, M + 24.0, "System", 13.5, W::Semibold, fg, Align::Left);
     let (cpu, ram, used, total) = env.stats;
     let items = [
@@ -434,5 +508,39 @@ fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
         cv.text(cx, M + 133.0, label, 11.0, W::Semibold, fg, Align::Center);
         cv.text(cx, M + 148.0, &detail, 9.5, W::Regular, sub, Align::Center);
     }
-    let _ = PI;
+}
+
+// ---------------------------------------------------------------- prayer times
+
+fn prayers(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
+    let (fg, sub) = bg(cv, env, o);
+    let c = &env.clock;
+    let l = &env.cfg.location;
+    // The weather service knows the location's time zone; until it answers use
+    // the PC's, or the one implied by the longitude if the PC is clearly somewhere else.
+    let here = crate::util::utc_offset();
+    let solar = (l.longitude / 15.0).round();
+    let guess = if (here - solar).abs() <= 3.0 { here } else { solar };
+    let tz = env.sys.weather.as_ref().map_or(guess, |w| w.utc_offset);
+    let t = prayer::times(c.year as i32, c.month as i32, c.day as i32, l.latitude, l.longitude, tz);
+    let now = ((c.h * 60 + c.m) as i32 + ((tz - here) * 60.0).round() as i32).rem_euclid(1440) as u16;
+    let next = prayer::next(&t, now);
+    cv.text(M + 14.0, M + 25.0, "Prayer Times", 12.5, W::Semibold, fg, Align::Left);
+    cv.text_fit(M + 14.0, M + 39.0, &l.city, 10.5, W::Regular, sub, SIZE - 28.0);
+    for (i, (name, time)) in prayer::NAMES.iter().zip(&t).enumerate() {
+        let y = M + 47.0 + i as f32 * 21.6;
+        let on = i == next;
+        if on {
+            cv.rrect(M + 8.0, y, SIZE - 16.0, 21.0, 6.5, accent());
+        }
+        let txt = match time {
+            Some(m) if env.cfg.menubar.use_24h => format!("{:02}:{:02}", m / 60, m % 60),
+            Some(m) => format!("{}:{:02} {}", if m / 60 % 12 == 0 { 12 } else { m / 60 % 12 }, m % 60, if *m < 720 { "AM" } else { "PM" }),
+            None => "—".into(),
+        };
+        let col = if on { WHITE } else { fg };
+        let w = if on { W::Semibold } else { W::Regular };
+        cv.text(M + 15.0, y + 14.8, name, 12.0, w, col, Align::Left);
+        cv.text(M + SIZE - 15.0, y + 14.8, &txt, 12.0, w, col, Align::Right);
+    }
 }

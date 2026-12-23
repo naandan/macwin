@@ -423,21 +423,26 @@ pub fn lock_screen() {
 
 const PERSONALIZE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 
+/// The Windows mode (taskbar, Start) decides, since MacWin replaces exactly those parts.
 pub fn is_dark() -> bool {
+    light_flag(w!("SystemUsesLightTheme")).or_else(|| light_flag(w!("AppsUseLightTheme"))) == Some(false)
+}
+
+fn light_flag(name: PCWSTR) -> Option<bool> {
     let mut v: u32 = 1;
     let mut size = 4u32;
     let r = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             PERSONALIZE,
-            w!("AppsUseLightTheme"),
+            name,
             RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut u32 as *mut c_void),
             Some(&mut size),
         )
     };
-    r.is_ok() && v == 0
+    r.is_ok().then_some(v != 0)
 }
 
 pub fn set_dark(dark: bool) {
@@ -630,39 +635,94 @@ pub fn memory() -> (f32, f32, f32) {
 
 // ---------------------------------------------------------------- power
 
-fn confirm(text: &str) -> bool {
-    let t = HSTRING::from(text);
-    unsafe {
-        MessageBoxW(None, pc(&t), w!("MacWin"), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES
-    }
-}
-
 pub fn sleep_pc() {
     unsafe {
         let _ = windows::Win32::System::Power::SetSuspendState(false, false, false);
     }
 }
 
-pub fn restart_pc() {
-    if confirm("Are you sure you want to restart your computer now?") {
-        shell_open("shutdown.exe", "/r /t 0", None);
-    }
+/// `reopen`: let Windows restart the apps that registered for it.
+pub fn restart_pc(reopen: bool) {
+    shell_open("shutdown.exe", if reopen { "/g /t 0" } else { "/r /t 0" }, None);
 }
 
-pub fn shutdown_pc() {
-    if confirm("Are you sure you want to shut down your computer now?") {
-        shell_open("shutdown.exe", "/s /t 0", None);
-    }
+pub fn shutdown_pc(reopen: bool) {
+    shell_open("shutdown.exe", if reopen { "/sg /t 0" } else { "/s /t 0" }, None);
 }
 
 pub fn log_out() {
-    if confirm("Are you sure you want to quit all applications and log out now?") {
-        shell_open("shutdown.exe", "/l", None);
-    }
+    shell_open("shutdown.exe", "/l", None);
 }
 
 pub fn empty_recycle_bin() {
     unsafe {
-        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), SHERB_NOCONFIRMATION);
     }
+}
+
+// ---------------------------------------------------------------- start with Windows
+
+const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+pub fn autostart() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("MacWin"), RRF_RT_REG_SZ, None, None, None).is_ok() }
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let v: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, w!("MacWin"), REG_SZ.0, Some(v.as_ptr() as *const c_void), (v.len() * 2) as u32);
+        } else {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, w!("MacWin"));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- about
+
+fn reg_string(key: PCWSTR, name: PCWSTR) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buf) as u32;
+    unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut c_void), Some(&mut size)).ok().ok()?;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..n]).trim().to_string();
+    (!s.is_empty()).then_some(s)
+}
+
+/// Computer name first, then label/value pairs for "About This PC".
+pub fn pc_info() -> Vec<(&'static str, String)> {
+    const NT: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    const BIOS: PCWSTR = w!("HARDWARE\\DESCRIPTION\\System\\BIOS");
+    let build = reg_string(NT, w!("CurrentBuild")).unwrap_or_default();
+    // Windows 11 still calls itself 10 in ProductName; the build number tells them apart.
+    let mut os = reg_string(NT, w!("ProductName")).unwrap_or_else(|| "Windows".into());
+    if build.parse::<u32>().is_ok_and(|b| b >= 22000) {
+        os = os.replace("Windows 10", "Windows 11");
+    }
+    let mut v = vec![("Name", std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into()))];
+    if let Some(m) = reg_string(BIOS, w!("SystemProductName")) {
+        v.push(("Model", m));
+    }
+    if let Some(c) = reg_string(w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"), w!("ProcessorNameString")) {
+        v.push(("Processor", c));
+    }
+    v.push(("Memory", format!("{:.0} GB", memory().2)));
+    v.push(("Windows", os));
+    let ver = reg_string(NT, w!("DisplayVersion")).unwrap_or_default();
+    v.push(("Version", format!("{ver} ({build})").trim().to_string()));
+    v
+}
+
+/// Local offset from UTC in hours.
+pub fn utc_offset() -> f64 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    let mut t = TIME_ZONE_INFORMATION::default();
+    let r = unsafe { GetTimeZoneInformation(&mut t) };
+    // 2 = daylight saving time is active
+    let extra = if r == 2 { t.DaylightBias } else { t.StandardBias };
+    -(t.Bias + extra) as f64 / 60.0
 }
