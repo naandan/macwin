@@ -140,7 +140,7 @@ impl Island {
     fn target(&self, env: &Env) -> (f32, f32) {
         match self.mode {
             Mode::Collapsed => (env.cfg.notch.width.clamp(140.0, 340.0), self.ch),
-            Mode::Hello => (290.0, 112.0),
+            Mode::Hello => (158.0, 54.0),
             Mode::Volume => (320.0, 40.0),
             Mode::Track => (360.0, 58.0),
             Mode::Expanded => (440.0, 190.0),
@@ -358,7 +358,7 @@ impl Island {
                 let e = t * t * (3.0 - 2.0 * t);
                 // Fade out just before the notch closes.
                 let end = ((HELLO_DRAW + HELLO_HOLD) / HELLO_DRAW - hello_p) * HELLO_DRAW / 0.35;
-                hello::draw(cv, p.x + p.w / 2.0, p.y + p.h / 2.0 + if attached { 4.0 } else { 0.0 }, 66.0, e, a * end.clamp(0.0, 1.0));
+                hello::draw(cv, p.x + p.w / 2.0, p.y + p.h / 2.0 + if attached { 1.0 } else { 0.0 }, 42.0, e, a * end.clamp(0.0, 1.0));
             }
             Mode::Track => {
                 if let Some(m) = media {

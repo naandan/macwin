@@ -37,15 +37,6 @@ const CURVE: [[f32; 6]; 21] = [
     [105.5, 36.0, 124.0, 33.0, 141.0, 37.0],
 ];
 
-const COLORS: [Rgba; 6] = [
-    Rgba::rgb(120, 200, 255),
-    Rgba::rgb(130, 150, 255),
-    Rgba::rgb(205, 130, 255),
-    Rgba::rgb(255, 120, 170),
-    Rgba::rgb(255, 165, 95),
-    Rgba::rgb(255, 215, 110),
-];
-
 fn points() -> Vec<(f32, f32)> {
     let mut v = vec![START];
     let mut p = START;
@@ -77,9 +68,7 @@ pub fn draw(cv: &mut Canvas, cx: f32, cy: f32, h: f32, progress: f32, alpha: f32
         left -= len;
         let end = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
         let (a, b) = (map(w[0]), map(end));
-        let pos = (w[0].0 / W).clamp(0.0, 0.999) * (COLORS.len() - 1) as f32;
-        let c = COLORS[pos as usize].mix(COLORS[pos as usize + 1], pos.fract());
         // Segments overlap at their caps, so fade by mixing with black instead of alpha.
-        cv.line(a.0, a.1, b.0, b.1, 5.2 * k, BLACK.mix(c, alpha));
+        cv.line(a.0, a.1, b.0, b.1, 5.2 * k, BLACK.mix(WHITE, alpha));
     }
 }
