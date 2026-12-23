@@ -147,7 +147,7 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
         return TRUE;
     }
     let class = class_of(hwnd);
-    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+    if matches!(class.as_str(), "Progman" | "#32769" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
         return TRUE;
     }
     let Some((exe, path)) = window_process(hwnd) else { return TRUE };
@@ -205,7 +205,7 @@ pub fn foreground_fullscreen(own: &[HWND]) -> bool {
             return false;
         }
         let class = class_of(fg);
-        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") {
+        if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "#32769") {
             return false;
         }
         let mut r = RECT::default();
@@ -236,7 +236,7 @@ pub fn foreground_rect(own: &[HWND]) -> Option<RECT> {
             let ex = GetWindowLongW(h, GWL_EXSTYLE) as u32;
             if ex & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) == 0 {
                 let class = class_of(h);
-                if matches!(class.as_str(), "Progman" | "WorkerW") {
+                if matches!(class.as_str(), "Progman" | "#32769" | "WorkerW") {
                     return None; // reached the desktop: nothing covers it
                 }
                 if GetWindowTextLengthW(h) > 0 {
@@ -261,7 +261,7 @@ fn app_window_rect(fg: HWND, own: &[HWND]) -> Option<RECT> {
         let class = class_of(fg);
         if matches!(
             class.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
+            "Progman" | "#32769" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow"
         ) {
             return None;
         }
