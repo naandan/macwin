@@ -110,13 +110,13 @@ pub fn build(mon: RECT) -> Option<Backdrop> {
     let shader = Pattern::new(img.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, 1.0, Transform::from_row(k, 0.0, 0.0, k, tx, ty));
     let paint = Paint { shader, ..Default::default() };
     small.fill_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, tw as f32, th as f32)?, &paint, Transform::identity(), None);
-    box_blur(&mut small, 3, 3);
-    // Vibrancy: boost saturation like Apple's materials.
+    box_blur(&mut small, 4, 3);
+    // Mostly neutral: keep only a hint of the wallpaper's colour.
     for p in small.data_mut().chunks_exact_mut(4) {
         let a = p[3] as f32;
         let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
         let l = 0.299 * r + 0.587 * g + 0.114 * b;
-        let sat = 1.45;
+        let sat = 0.35;
         let f = |c: f32| (l + (c - l) * sat).clamp(0.0, a) as u8;
         p[0] = f(r);
         p[1] = f(g);
@@ -141,27 +141,21 @@ pub fn rrect(cv: &mut Canvas, bd: Option<&Backdrop>, origin: (i32, i32), x: f32,
         Some(b) => cv.backdrop_fill(&b.pm, b.rect, origin, &path, 1.06),
         None => cv.rrect(x, y, w, h, r, if dark { Rgba(44, 44, 50, 235) } else { Rgba(236, 236, 242, 240) }),
     }
-    let t = match (tint, dark) {
-        (Tint::Clear, true) => BLACK.alpha(0.22),
-        (Tint::Clear, false) => WHITE.alpha(0.30),
-        (Tint::Regular, true) => Rgba(18, 18, 22, 255).alpha(0.48),
-        (Tint::Regular, false) => WHITE.alpha(0.55),
+    let _ = dark;
+    // Black frosted glass: flat dark tint over the blur, no gradients.
+    let t = match tint {
+        Tint::Clear => BLACK.alpha(0.66),
+        Tint::Regular => BLACK.alpha(0.74),
     };
     cv.rrect(x, y, w, h, r, t);
-    // Sheen on the upper half.
-    let sheen = if dark { 0.10 } else { 0.28 };
-    cv.rrect_vgrad(x, y, w, h * 0.6, r, WHITE.alpha(sheen), WHITE.alpha(0.0));
-    // Specular edge: bright on top, faint at the bottom.
-    let (top, bottom) = if dark { (WHITE.alpha(0.42), WHITE.alpha(0.07)) } else { (WHITE.alpha(0.95), WHITE.alpha(0.25)) };
-    cv.rrect_stroke_vgrad(x + 0.6, y + 0.6, w - 1.2, h - 1.2, (r - 0.6).max(0.0), 1.2, top, bottom);
-    // Hairline outside for definition on bright backgrounds.
-    cv.rrect_stroke(x - 0.4, y - 0.4, w + 0.8, h + 0.8, r + 0.4, 0.8, BLACK.alpha(if dark { 0.35 } else { 0.10 }));
+    // Thin, even glass edge.
+    cv.rrect_stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, (r - 0.5).max(0.0), 1.0, WHITE.alpha(0.16));
+    cv.rrect_stroke(x - 0.4, y - 0.4, w + 0.8, h + 0.8, r + 0.4, 0.8, BLACK.alpha(0.35));
 }
 
 /// A lighter glass "chip" drawn on top of a glass panel (tiles, buttons).
 pub fn chip(cv: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, dark: bool, hover: bool) {
-    let base = if dark { WHITE.alpha(if hover { 0.16 } else { 0.09 }) } else { WHITE.alpha(if hover { 0.75 } else { 0.50 }) };
-    cv.rrect(x, y, w, h, r, base);
-    let (top, bottom) = if dark { (WHITE.alpha(0.22), WHITE.alpha(0.03)) } else { (WHITE.alpha(0.9), WHITE.alpha(0.2)) };
-    cv.rrect_stroke_vgrad(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r, 1.0, top, bottom);
+    let _ = dark;
+    cv.rrect(x, y, w, h, r, WHITE.alpha(if hover { 0.14 } else { 0.08 }));
+    cv.rrect_stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, r, 1.0, WHITE.alpha(0.08));
 }

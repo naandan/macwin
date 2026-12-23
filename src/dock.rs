@@ -550,7 +550,7 @@ impl Dock {
     }
 
     fn paint(&mut self, env: &Env) {
-        let dark = env.dark;
+        let dark = true;
         let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| d.idx);
         let hovered = if dragging.is_some() { None } else { self.hovered_index() };
         let pressed = self.pressed;

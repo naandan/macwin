@@ -151,7 +151,7 @@ impl Widget {
 }
 
 fn bg(cv: &mut Canvas, env: &Env, o: (i32, i32)) -> (Rgba, Rgba) {
-    let dark = env.dark;
+    let dark = true;
     glass::rrect(cv, env.backdrop.as_deref(), o, M, M, SIZE, SIZE, R, dark, glass::Tint::Regular);
     if dark {
         (WHITE, WHITE.alpha(0.6))
@@ -163,7 +163,7 @@ fn bg(cv: &mut Canvas, env: &Env, o: (i32, i32)) -> (Rgba, Rgba) {
 // ---------------------------------------------------------------- clock
 
 fn clock(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
-    let dark = env.dark;
+    let dark = true;
     let (face, ink, sub) = if dark {
         (Rgba(28, 28, 30, 246), WHITE, WHITE.alpha(0.5))
     } else {
@@ -344,10 +344,8 @@ fn weather(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     } else {
         (Rgba(36, 46, 86, 250), Rgba(14, 18, 40, 250))
     };
-    let _ = o;
-    cv.rrect_vgrad(M, M, SIZE, SIZE, R, top, bot);
-    cv.rrect_vgrad(M, M, SIZE, SIZE * 0.55, R, WHITE.alpha(0.18), WHITE.alpha(0.0));
-    cv.rrect_stroke_vgrad(M + 0.6, M + 0.6, SIZE - 1.2, SIZE - 1.2, R - 0.6, 1.2, WHITE.alpha(0.6), WHITE.alpha(0.12));
+    let _ = (top, bot);
+    glass::rrect(cv, env.backdrop.as_deref(), o, M, M, SIZE, SIZE, R, true, glass::Tint::Regular);
     let city = env.cfg.weather.city.clone();
     cv.text_fit(M + 14.0, M + 26.0, &city, 13.5, W::Semibold, WHITE, SIZE - 28.0);
     let f = env.cfg.weather.fahrenheit;
@@ -355,7 +353,7 @@ fn weather(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     match w {
         Some(w) => {
             cv.text(M + 13.0, M + 70.0, &format!("{:.0}°", conv(w.temp)), 40.0, W::Regular, WHITE, Align::Left);
-            weather_icon(cv, M + SIZE - 34.0, M + 92.0, 30.0, w.code, w.is_day, top.mix(bot, 0.6));
+            weather_icon(cv, M + SIZE - 34.0, M + 92.0, 30.0, w.code, w.is_day, Rgba(30, 30, 32, 255));
             cv.text(M + 14.0, M + SIZE - 32.0, condition(w.code), 12.0, W::Semibold, WHITE, Align::Left);
             cv.text(
                 M + 14.0,
@@ -383,7 +381,7 @@ fn ring(cv: &mut Canvas, cx: f32, cy: f32, r: f32, v: f32, w: f32, track: Rgba, 
 
 fn batteries(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
-    let track = if env.dark { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
+    let track = if true { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
     let (cx, cy) = (M + SIZE / 2.0, M + 70.0);
     match env.battery {
         Some(b) => {
@@ -421,7 +419,7 @@ fn laptop(cv: &mut Canvas, cx: f32, cy: f32, c: Rgba) {
 
 fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
-    let track = if env.dark { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
+    let track = if true { WHITE.alpha(0.14) } else { BLACK.alpha(0.08) };
     cv.text(M + 14.0, M + 24.0, "System", 13.5, W::Semibold, fg, Align::Left);
     let (cpu, ram, used, total) = env.stats;
     let items = [

@@ -118,7 +118,7 @@ impl MenuBar {
     }
 
     fn paint(&mut self, env: &Env) {
-        let dark = env.dark;
+        let dark = true;
         let fg = if dark { WHITE.alpha(0.95) } else { Rgba(20, 20, 22, 255) };
         let hl = if dark { WHITE.alpha(0.20) } else { BLACK.alpha(0.10) };
         let w = self.w;
@@ -130,11 +130,10 @@ impl MenuBar {
         // Glass bar: refracted wallpaper, light tint, soft sheen and a hairline at the bottom.
         if let (Some(b), Some(path)) = (env.backdrop.as_deref(), rrect_path(0.0, 0.0, w, MB_H, 0.0)) {
             cv.backdrop_fill(&b.pm, b.rect, origin, &path, 1.0);
-            cv.rrect(0.0, 0.0, w, MB_H, 0.0, if dark { BLACK.alpha(0.30) } else { WHITE.alpha(0.40) });
+            cv.rrect(0.0, 0.0, w, MB_H, 0.0, BLACK.alpha(0.74));
         } else {
             cv.rrect(0.0, 0.0, w, MB_H, 0.0, if dark { Rgba(28, 28, 32, 230) } else { Rgba(246, 246, 250, 235) });
         }
-        cv.rrect_vgrad(0.0, 0.0, w, MB_H, 0.0, WHITE.alpha(if dark { 0.06 } else { 0.25 }), WHITE.alpha(0.0));
         cv.rrect(0.0, MB_H - 1.0, w, 1.0, 0.0, if dark { WHITE.alpha(0.10) } else { WHITE.alpha(0.6) });
 
         let cy = MB_H / 2.0;

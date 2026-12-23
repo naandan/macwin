@@ -167,8 +167,8 @@ impl Control {
     }
 
     fn paint(&mut self, env: &Env) {
-        let th = theme(env.dark);
-        let dark = env.dark;
+        let th = theme(true);
+        let dark = true;
         let vol = self.vol_value(env);
         let bright = self.bright_value(env);
         let hover = self.hover;

@@ -367,24 +367,6 @@ impl Canvas {
         }
     }
 
-    /// Stroke a rounded rect with a vertical gradient (glass edge highlight).
-    pub fn rrect_stroke_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, width: f32, top: Rgba, bottom: Rgba) {
-        let Some(p) = rrect_path(x, y, w, h, r) else { return };
-        let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x, y + h),
-            vec![GradientStop::new(0.0, top.color()), GradientStop::new(0.5, bottom.color()), GradientStop::new(1.0, top.mix(bottom, 0.6).color())],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
-        let ts = self.ts();
-        let st = Stroke { width, ..Default::default() };
-        self.pm.stroke_path(&p, &paint, &st, ts, None);
-    }
-
     /// Fill `path` (logical) with a screen-space backdrop image.
     /// `bd_rect` = screen rect (physical) the backdrop covers, `origin` = this window's screen position.
     /// `lens` > 1 magnifies around the path's centre, like light bending through glass.
