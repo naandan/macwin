@@ -331,8 +331,8 @@ pub fn tile(img: &Pixmap) -> Icon {
     let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
     let square = (bw / bh - 1.0).abs() < 0.04;
     let full = square && cover > 0.93;
-    let target = if full { 101.0 } else { 70.0 };
-    let k = target / bw.max(bh);
+    // A full icon covers the tile even if it is a touch narrower than it is high.
+    let k = if full { 101.0 / bw.min(bh) } else { 70.0 / bw.max(bh) };
     let (x, y) = (50.0 - (x0 as f32 + bw / 2.0) * k, 50.0 - (y0 as f32 + bh / 2.0) * k);
     // The pattern repeats its outermost pixels: without an empty rim, icons that touch the
     // edge of their bitmap would be smeared over the tile as stripes.
@@ -378,16 +378,97 @@ mod tests {
         assert_eq!(px(0, 0).alpha(), 0);
     }
 
-    #[test]
-    fn tile_does_not_smear_edges() {
-        // A disc that touches all four edges, like Chrome's icon.
-        let mut cv = Canvas::new(64.0, 64.0, 1.0);
-        cv.circle(32.0, 32.0, 32.0, Rgba::rgb(220, 30, 30));
-        let t = tile(&cv.pm);
-        let l = t.level(PX);
-        for (x, y) in [(128, 12), (128, 244), (12, 128), (244, 128)] {
-            assert!(l.pixel(x, y).unwrap().green() > 200, "stripe at {x},{y}");
+    /// Pixels of the tile that belong to neither the icon nor the empty tile.
+    fn stripes(img: &Pixmap) -> usize {
+        let blank = tile(&Pixmap::new(img.width(), img.height()).unwrap());
+        let t = tile(img);
+        let (t, blank) = (t.level(PX), blank.level(PX));
+        let (w, h) = (img.width(), img.height());
+        let (x0, y0, x1, y1, cover) = visible(img).unwrap();
+        let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        let full = (bw / bh - 1.0).abs() < 0.04 && cover > 0.93;
+        let k = if full { 101.0 / bw.min(bh) } else { 70.0 / bw.max(bh) } * PX / 100.0;
+        // Where the whole bitmap ends up, and a little for smoothing.
+        let left = PX / 2.0 - (x0 as f32 + bw / 2.0) * k;
+        let top = PX / 2.0 - (y0 as f32 + bh / 2.0) * k;
+        let m = 2.0 * k + 1.0;
+        let inside = |x: f32, y: f32| x > left - m && x < left + w as f32 * k + m && y > top - m && y < top + h as f32 * k + m;
+        let mut n = 0;
+        for y in 0..t.height() {
+            for x in 0..t.width() {
+                let (a, b) = (t.pixel(x, y).unwrap(), blank.pixel(x, y).unwrap());
+                let d = a.red().abs_diff(b.red()).max(a.green().abs_diff(b.green())).max(a.blue().abs_diff(b.blue()));
+                n += (d > 2 && !inside(x as f32, y as f32)) as usize;
+            }
         }
+        n
+    }
+
+    #[test]
+    fn no_stripes_whatever_the_shape() {
+        let red = Rgba::rgb(220, 30, 30);
+        for size in [16.0f32, 32.0, 48.0, 64.0, 192.0, 256.0] {
+            for shape in 0..8 {
+                let mut cv = Canvas::new(size, size, 1.0);
+                let half = size / 2.0;
+                match shape {
+                    0 => cv.circle(half, half, half, red),
+                    1 => cv.rrect(0.0, size * 0.2, size, size * 0.6, 0.0, red),
+                    2 => cv.rrect(size * 0.3, 0.0, size * 0.4, size, 0.0, red),
+                    3 => cv.rrect(0.0, 0.0, size, size, size * 0.3, red),
+                    4 => cv.rrect(0.0, 0.0, half, half, 0.0, red),
+                    5 => cv.rrect(0.0, half - 1.0, size, 2.0, 0.0, red),
+                    6 => cv.line(0.0, 0.0, size, size, 3.0, red),
+                    _ => cv.circle(half, half, half, red.alpha(0.5)),
+                }
+                assert_eq!(stripes(&cv.pm), 0, "shape {shape} at {size}");
+            }
+        }
+        // Not quite square: still covers the tile from edge to edge.
+        let mut cv = Canvas::new(100.0, 100.0, 1.0);
+        cv.rrect(0.0, 0.0, 97.0, 100.0, 0.0, red);
+        let t = tile(&cv.pm);
+        for (x, y) in [(3, 128), (252, 128), (128, 3), (128, 252)] {
+            assert!(t.level(PX).pixel(x, y).unwrap().green() < 80, "gap at {x},{y}");
+        }
+    }
+
+    /// The real icons of everything installed on this PC.
+    #[test]
+    fn no_stripes_on_installed_apps() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut paths = Vec::new();
+        for (name, id, target) in crate::util::apps_folder() {
+            paths.push((name.clone(), format!("shell:AppsFolder\\{id}")));
+            paths.extend(target.filter(|t| t.to_ascii_lowercase().ends_with(".exe")).map(|t| (name, t)));
+        }
+        let mut tiles = Vec::new();
+        let mut bad = Vec::new();
+        for (name, path) in &paths {
+            for size in [96, 192, 256] {
+                let Some(pm) = crate::util::load_icon(path, size, false) else { continue };
+                if visible(&pm).is_some() && stripes(&pm) > 0 {
+                    bad.push(format!("{name} at {size}: {path}"));
+                }
+                if size == 192 {
+                    tiles.push(tile(&pm));
+                }
+            }
+        }
+        println!("{} apps and programs, {} icons", paths.len(), tiles.len());
+        // All of them on one picture, to look at.
+        if let Ok(f) = std::env::var("MACWIN_ICON_SHEET") {
+            let mut cv = Canvas::new(20.0 * 52.0, tiles.len().div_ceil(20) as f32 * 52.0, 1.0);
+            cv.rrect(0.0, 0.0, 9999.0, 9999.0, 0.0, Rgba::rgb(60, 70, 100));
+            for (i, t) in tiles.iter().enumerate() {
+                cv.icon(t, (i % 20) as f32 * 52.0 + 2.0, (i / 20) as f32 * 52.0 + 2.0, 48.0, 1.0);
+            }
+            cv.pm.save_png(f).unwrap();
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
     }
 
     #[test]
