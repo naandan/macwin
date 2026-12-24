@@ -86,7 +86,7 @@ cargo build --release
 .\target\release\macwin.exe
 ```
 
-GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v1.0.0` (harus sama dengan versi di `Cargo.toml`) mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
+GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan merge ke `main` menerbitkan rilis (`release.yml`) kalau `version` di `Cargo.toml` belum pernah dirilis: build x64 dan ARM64, tag, dan Release dibuat otomatis. Kalau versinya tidak berubah, tidak ada yang di-build.
 
 ## Struktur kode
 

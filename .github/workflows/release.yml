@@ -1,16 +1,43 @@
 name: Release
 
-# Only when a version tag is pushed: git tag v1.0.0 && git push origin v1.0.0
+# Every merge into main: if the version in Cargo.toml has no release yet, build it, tag it and
+# publish it. Otherwise only the few seconds of the version check run.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+
+concurrency:
+  group: release
 
 permissions:
   contents: read
 
 jobs:
+  version:
+    name: New version?
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          # Fails on anything but a clear answer, rather than guessing.
+          released=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$released"; then
+            echo "$tag is already released. Raise the version in Cargo.toml for a new one." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Releasing $tag" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: ${{ matrix.name }}
+    needs: version
+    if: needs.version.outputs.tag != ''
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -26,13 +53,6 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
-
-      # The version shown in Windows comes from Cargo.toml.
-      - name: Tag must match Cargo.toml
-        shell: pwsh
-        run: |
-          $v = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
-          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but Cargo.toml says $v" }
 
       - name: Install Rust
         run: |
@@ -66,7 +86,7 @@ jobs:
 
   release:
     name: Publish
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -78,7 +98,8 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
           sha256sum MacWin-*.zip > SHA256SUMS.txt
           shopt -s nullglob
-          gh release create "$GITHUB_REF_NAME" MacWin-*.zip store-only-*.msix SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "MacWin $GITHUB_REF_NAME" --generate-notes
+          gh release create "$TAG" MacWin-*.zip store-only-*.msix SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MacWin $TAG" --generate-notes
