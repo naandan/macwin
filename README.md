@@ -104,7 +104,7 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 - `src/snapshot.rs`: render pratinjau
 - `src/gfx.rs`: rendering `tiny-skia` dan teks `fontdue`
 - `src/sys.rs`: thread latar untuk media, radio, kecerahan, cuaca
-- `src/wmi.rs`: kecerahan layar
+- `src/wmi.rs`, `src/http.rs`: kecerahan layar, unduh cuaca
 - `src/audio.rs`, `src/util.rs`, `src/config.rs`
 
 ## Batasan

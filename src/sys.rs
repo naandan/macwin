@@ -1,8 +1,6 @@
 //! Background worker for slow / blocking system APIs:
 //! media sessions (SMTC), radios (Wi-Fi/Bluetooth) and display brightness.
 
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -123,31 +121,14 @@ pub enum Cmd {
     SetLocation(f64, f64),
 }
 
-fn http_get(url: &str) -> windows::core::Result<String> {
-    use windows::Foundation::Uri;
-    use windows::Web::Http::HttpClient;
-    let uri = Uri::CreateUri(&windows::core::HSTRING::from(url))?;
-    Ok(HttpClient::new()?.GetStringAsync(&uri)?.get()?.to_string())
-}
-
 fn fetch_weather(lat: f64, lon: f64) -> Option<Weather> {
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
+    let path = format!(
+        "/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
          &current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m\
          &hourly=temperature_2m,weather_code,is_day,precipitation_probability&forecast_hours=8&daily=temperature_2m_max,temperature_2m_min\
          &timezone=auto&forecast_days=1"
     );
-    let text = match http_get(&url) {
-        Ok(t) => t,
-        // HttpClient fails on some machines (0x80072F8F). curl.exe ships with Windows 10+ and
-        // checks certificates the same way.
-        Err(_) => {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let o = Command::new("curl.exe").args(["-s", "-f", "-m", "15", &url]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-            o.status.success().then(|| String::from_utf8_lossy(&o.stdout).to_string())?
-        }
-    };
-    parse_weather(&text)
+    parse_weather(&crate::http::get("api.open-meteo.com", &path).ok()?)
 }
 
 fn parse_weather(text: &str) -> Option<Weather> {
@@ -489,12 +470,12 @@ mod online {
     /// Needs internet: cargo test -- --ignored
     #[test]
     #[ignore]
-    fn weather_without_curl() {
-        unsafe {
-            let _ = super::CoInitializeEx(None, super::COINIT_MULTITHREADED);
-        }
-        let t = super::http_get("https://api.open-meteo.com/v1/forecast?latitude=-6.2&longitude=106.8&current=temperature_2m");
+    fn weather() {
+        let t = crate::http::get("api.open-meteo.com", "/v1/forecast?latitude=-6.2&longitude=106.8&current=temperature_2m");
         assert!(t.as_ref().is_ok_and(|t| t.contains("temperature_2m")), "{t:?}");
         assert!(super::fetch_weather(-6.2, 106.8).is_some_and(|w| !w.hours.is_empty()));
+        assert!(crate::http::get("api.open-meteo.com", "/nothing-here").is_err());
+        // Bad certificates must be refused.
+        assert!(crate::http::get("expired.badssl.com", "/").is_err());
     }
 }

@@ -18,8 +18,6 @@ jobs:
         include:
           - name: x64
             target: x86_64-pc-windows-msvc
-          - name: arm64
-            target: aarch64-pc-windows-msvc
     env:
       CARGO_TERM_COLOR: always
       # No Visual C++ runtime needed on the user's PC.

@@ -11,6 +11,7 @@ mod dock;
 mod gfx;
 mod glass;
 mod hello;
+mod http;
 mod island;
 mod launchpad;
 mod locpicker;
