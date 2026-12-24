@@ -1,8 +1,6 @@
 //! Background worker for slow / blocking system APIs:
 //! media sessions (SMTC), radios (Wi-Fi/Bluetooth) and display brightness.
 
-use std::os::windows::process::CommandExt;
-use std::process::Command;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -124,34 +122,13 @@ pub enum Cmd {
 }
 
 fn fetch_weather(lat: f64, lon: f64) -> Option<Weather> {
-    use windows::Foundation::Uri;
-    use windows::Web::Http::HttpClient;
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
+    let path = format!(
+        "/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
          &current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m\
          &hourly=temperature_2m,weather_code,is_day,precipitation_probability&forecast_hours=8&daily=temperature_2m_max,temperature_2m_min\
          &timezone=auto&forecast_days=1"
     );
-    // curl.exe ships with Windows 10+ and uses the system TLS stack with normal certificate
-    // checks; the WinRT HttpClient fails on some machines (0x80072F8F), so it's only a fallback.
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let curl = Command::new("curl.exe")
-        .args(["-s", "-f", "-m", "15", &url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string());
-    let text = match curl {
-        Some(t) => t,
-        None => (|| -> windows::core::Result<String> {
-            let client = HttpClient::new()?;
-            let uri = Uri::CreateUri(&windows::core::HSTRING::from(url.as_str()))?;
-            Ok(client.GetStringAsync(&uri)?.get()?.to_string())
-        })()
-        .ok()?,
-    };
-    parse_weather(&text)
+    parse_weather(&crate::http::get("api.open-meteo.com", &path).ok()?)
 }
 
 fn parse_weather(text: &str) -> Option<Weather> {
@@ -191,31 +168,6 @@ pub fn spawn() -> (Arc<Mutex<SysState>>, Sender<Cmd>) {
     let st = state.clone();
     std::thread::spawn(move || worker(st, rx));
     (state, tx)
-}
-
-fn ps(script: &str) -> Option<String> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn read_brightness() -> Option<f32> {
-    let s = ps("(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness")?;
-    s.parse::<f32>().ok().map(|v| (v / 100.0).clamp(0.0, 1.0))
-}
-
-fn write_brightness(v: f32) {
-    let pct = (v.clamp(0.0, 1.0) * 100.0).round() as u32;
-    ps(&format!(
-        "(Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods | Select-Object -First 1).WmiSetBrightness(1,{pct}) | Out-Null"
-    ));
 }
 
 fn radios() -> Vec<Radio> {
@@ -399,7 +351,7 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
                 }
                 if let Some(v) = last_b {
                     if brightness_supported {
-                        write_brightness(v);
+                        let _ = crate::wmi::set_brightness(v);
                         state.lock().unwrap().brightness = Some(v);
                         t_bright = Instant::now();
                     }
@@ -482,7 +434,7 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
 
         if brightness_supported && now - t_bright > Duration::from_secs(8) {
             t_bright = now;
-            let b = read_brightness();
+            let b = crate::wmi::brightness();
             if b.is_none() {
                 brightness_supported = false;
             }
@@ -510,5 +462,20 @@ mod tests {
         let m = Media { pos: 10.0, len: 12.0, at: Some(Instant::now() - Duration::from_secs(5)), ..Default::default() };
         assert_eq!(m.position(), 10.0);
         assert_eq!(Media { playing: true, ..m }.position(), 12.0);
+    }
+}
+
+#[cfg(test)]
+mod online {
+    /// Needs internet: cargo test -- --ignored
+    #[test]
+    #[ignore]
+    fn weather() {
+        let t = crate::http::get("api.open-meteo.com", "/v1/forecast?latitude=-6.2&longitude=106.8&current=temperature_2m");
+        assert!(t.as_ref().is_ok_and(|t| t.contains("temperature_2m")), "{t:?}");
+        assert!(super::fetch_weather(-6.2, 106.8).is_some_and(|w| !w.hours.is_empty()));
+        assert!(crate::http::get("api.open-meteo.com", "/nothing-here").is_err());
+        // Bad certificates must be refused.
+        assert!(crate::http::get("expired.badssl.com", "/").is_err());
     }
 }

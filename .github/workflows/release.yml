@@ -1,6 +1,6 @@
 name: Release
 
-# Only when a version tag is pushed: git tag v0.3.0 && git push origin v0.3.0
+# Only when a version tag is pushed: git tag v0.3.1 && git push origin v0.3.1
 on:
   push:
     tags: ["v*"]
@@ -27,6 +27,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The version shown in Windows comes from Cargo.toml.
+      - name: Tag must match Cargo.toml
+        shell: pwsh
+        run: |
+          $v = (Select-String '^version = "(.+)"' Cargo.toml | Select-Object -First 1).Matches.Groups[1].Value
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME, but Cargo.toml says $v" }
+
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -40,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/macwin.exe", README.md, assets/fonts/Inter-LICENSE.txt dist
+          Copy-Item "target/${{ matrix.target }}/release/macwin.exe", README.md, LICENSE, THIRD-PARTY-LICENSES.txt, assets/fonts/Inter-LICENSE.txt dist
           Compress-Archive dist/* "MacWin-${{ matrix.name }}.zip"
 
       - uses: actions/upload-artifact@v4
@@ -64,4 +71,6 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" MacWin-*.zip --repo "$GITHUB_REPOSITORY" --title "MacWin $GITHUB_REF_NAME" --generate-notes
+        run: |
+          sha256sum MacWin-*.zip > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" MacWin-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "MacWin $GITHUB_REF_NAME" --generate-notes

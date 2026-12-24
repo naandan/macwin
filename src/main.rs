@@ -11,6 +11,7 @@ mod dock;
 mod gfx;
 mod glass;
 mod hello;
+mod http;
 mod island;
 mod launchpad;
 mod locpicker;
@@ -31,6 +32,7 @@ mod textfield;
 mod util;
 mod widgets;
 mod win;
+mod wmi;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

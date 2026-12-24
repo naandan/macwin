@@ -1,5 +1,16 @@
 # MacWin: tampilan macOS untuk Windows (Rust)
 
+## Pasang
+
+1. Unduh `MacWin-x64.zip` (atau `MacWin-arm64.zip` untuk PC ARM) dari halaman [Releases](https://github.com/naandan/macwin/releases).
+2. Ekstrak ke folder tetap, lalu jalankan `macwin.exe`. Tidak perlu instalasi maupun hak admin.
+
+Butuh Windows 10 atau 11. `macwin.exe` belum ditandatangani secara digital, jadi SmartScreen bisa menampilkan "Windows protected your PC" (klik **More info > Run anyway**) dan Smart App Control bisa memblokirnya. Untuk memastikan file-nya asli, cocokkan hasil `Get-FileHash MacWin-x64.zip` dengan `SHA256SUMS.txt` di halaman yang sama. Jangan matikan Defender.
+
+**Menghapus**: matikan General > Open at login, keluar dengan `Ctrl+Alt+Q`, lalu hapus foldernya dan `%APPDATA%\MacWin`.
+
+## Fitur
+
 Satu program (`macwin.exe`) yang menambahkan:
 
 | Komponen | Fitur |
@@ -74,9 +85,7 @@ cargo build --release
 .\target\release\macwin.exe
 ```
 
-GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v0.3.0` mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
-
-Catatan: build ini tidak ditandatangani, jadi Smart App Control di Windows 11 harus dalam keadaan mati.
+GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v0.3.1` (harus sama dengan versi di `Cargo.toml`) mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
 
 ## Struktur kode
 
@@ -95,6 +104,7 @@ Catatan: build ini tidak ditandatangani, jadi Smart App Control di Windows 11 ha
 - `src/snapshot.rs`: render pratinjau
 - `src/gfx.rs`: rendering `tiny-skia` dan teks `fontdue`
 - `src/sys.rs`: thread latar untuk media, radio, kecerahan, cuaca
+- `src/wmi.rs`, `src/http.rs`: kecerahan layar, unduh cuaca
 - `src/audio.rs`, `src/util.rs`, `src/config.rs`
 
 ## Batasan
@@ -106,6 +116,21 @@ Catatan: build ini tidak ditandatangani, jadi Smart App Control di Windows 11 ha
 - Hanya monitor utama yang didukung.
 - Cuaca diambil dari api.open-meteo.com (tanpa API key) memakai koordinat lokasi yang dipilih.
 
-Koordinat kecamatan berasal dari paket data [geografis](https://github.com/drizki/geografis) (MIT) dan merupakan titik tengah perkiraan.
+## Privasi
 
-Font Inter disertakan di bawah lisensi SIL OFL 1.1 (`assets/fonts/Inter-LICENSE.txt`).
+MacWin tidak punya akun, iklan, atau pelacakan. Yang keluar dari PC hanya:
+
+- koordinat lokasi yang dipilih, ke api.open-meteo.com, untuk cuaca;
+- kata yang dicari, ke Google, hanya saat kamu memilih "Search the web" di Search.
+
+Notifikasi, daftar app, dan pengaturan hanya dibaca dan disimpan di PC.
+
+## Lisensi
+
+MacWin berlisensi [MIT](LICENSE). Komponen pihak ketiga tercantum di [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt), antara lain:
+
+- Font Inter: SIL OFL 1.1 (`assets/fonts/Inter-LICENSE.txt`).
+- Koordinat kecamatan: [geografis](https://github.com/drizki/geografis) (MIT), sebagian dari © kontributor OpenStreetMap. Titik tengah perkiraan; pembuatnya meminta datanya tidak diperjualbelikan.
+- Cuaca: [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), layanan gratisnya untuk pemakaian nonkomersial.
+
+MacWin adalah proyek independen, tidak berafiliasi dengan atau didukung oleh Apple maupun Microsoft. macOS, Dynamic Island, dan Launchpad adalah merek Apple Inc.; Windows adalah merek Microsoft Corporation.
