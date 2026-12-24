@@ -377,8 +377,39 @@ pub fn load_icon(path: &str, size: i32, allow_thumbnail: bool) -> Option<Pixmap>
         let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?;
         let pm = hbitmap_to_pixmap(hbmp);
         let _ = DeleteObject(hbmp);
+        if size > 48 && pm.as_ref().is_some_and(framed) {
+            // The app has small icons only: take that one as it is.
+            return load_icon(path, 48, allow_thumbnail).or(pm);
+        }
         pm
     }
+}
+
+/// Windows puts icons that are too small for the requested size in the middle of an empty
+/// square with a thin frame: something along all four edges, then nothing, then the icon.
+pub fn framed(pm: &Pixmap) -> bool {
+    let (w, h) = (pm.width(), pm.height());
+    if w != h || w < 48 {
+        return false;
+    }
+    let (rim, gap) = ((w * 7).div_ceil(100), w / 5);
+    let d = pm.data();
+    let mut sides = [false; 4];
+    for y in 0..h {
+        for x in 0..w {
+            let edge = x.min(y).min(w - 1 - x).min(h - 1 - y);
+            if edge >= gap || d[((y * w + x) * 4 + 3) as usize] == 0 {
+                continue;
+            }
+            if edge >= rim {
+                return false;
+            }
+            for (s, e) in sides.iter_mut().zip([x, y, w - 1 - x, h - 1 - y]) {
+                *s |= e == edge;
+            }
+        }
+    }
+    sides.iter().all(|s| *s)
 }
 
 unsafe fn hbitmap_to_pixmap(hbmp: HBITMAP) -> Option<Pixmap> {

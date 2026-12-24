@@ -433,6 +433,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn small_icons_in_a_frame_are_noticed() {
+        let red = Rgba::rgb(220, 30, 30);
+        for size in [96.0f32, 192.0, 256.0] {
+            let mut cv = Canvas::new(size, size, 1.0);
+            cv.rrect(size / 2.0 - 24.0, size / 2.0 - 24.0, 48.0, 48.0, 0.0, red);
+            assert!(!crate::util::framed(&cv.pm));
+            cv.rrect_stroke(1.5, 1.5, size - 3.0, size - 3.0, 2.0, 1.0, BLACK.alpha(0.3));
+            assert!(crate::util::framed(&cv.pm), "{size}");
+            // Ordinary shapes that reach the edges.
+            let mut cv = Canvas::new(size, size, 1.0);
+            cv.circle(size / 2.0, size / 2.0, size / 2.0, red);
+            assert!(!crate::util::framed(&cv.pm));
+            let mut cv = Canvas::new(size, size, 1.0);
+            cv.rrect(0.0, 0.0, size, size, 8.0, red);
+            assert!(!crate::util::framed(&cv.pm));
+        }
+    }
+
     /// The real icons of everything installed on this PC.
     #[test]
     fn no_stripes_on_installed_apps() {
@@ -450,7 +469,7 @@ mod tests {
         for (name, path) in &paths {
             for size in [96, 192, 256] {
                 let Some(pm) = crate::util::load_icon(path, size, false) else { continue };
-                if visible(&pm).is_some() && stripes(&pm) > 0 {
+                if visible(&pm).is_some() && (stripes(&pm) > 0 || crate::util::framed(&pm)) {
                     bad.push(format!("{name} at {size}: {path}"));
                 }
                 if size == 192 {
