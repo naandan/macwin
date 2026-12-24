@@ -44,6 +44,42 @@ pub fn times(y: i32, m: i32, d: i32, lat: f64, lon: f64, tz: f64) -> [Option<u16
     ]
 }
 
+/// Today's times at the global location, the minute of the day there, and the next prayer.
+pub fn today(env: &crate::Env) -> ([Option<u16>; 5], u16, usize) {
+    let c = &env.clock;
+    let l = &env.cfg.location;
+    // The weather service knows the location's time zone; until it answers use
+    // the PC's, or the one implied by the longitude if the PC is clearly somewhere else.
+    let here = crate::util::utc_offset();
+    let solar = (l.longitude / 15.0).round();
+    let guess = if (here - solar).abs() <= 3.0 { here } else { solar };
+    let tz = env.sys.weather.as_ref().map_or(guess, |w| w.utc_offset);
+    let t = times(c.year as i32, c.month as i32, c.day as i32, l.latitude, l.longitude, tz);
+    let now = ((c.h * 60 + c.m) as i32 + ((tz - here) * 60.0).round() as i32).rem_euclid(1440) as u16;
+    (t, now, next(&t, now))
+}
+
+/// "18:02" or "6:02 PM".
+pub fn clock_text(m: u16, h24: bool) -> String {
+    if h24 {
+        return format!("{:02}:{:02}", m / 60, m % 60);
+    }
+    format!("{}:{:02} {}", if m / 60 % 12 == 0 { 12 } else { m / 60 % 12 }, m % 60, if m < 720 { "AM" } else { "PM" })
+}
+
+/// Minutes until `t`, today or tomorrow.
+pub fn until(t: u16, now: u16) -> u16 {
+    (t + 1440 - now) % 1440
+}
+
+pub fn left_text(min: u16) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
 /// Index of the next prayer after `now` (minutes); wraps to Fajr.
 pub fn next(t: &[Option<u16>; 5], now: u16) -> usize {
     t.iter().position(|x| x.is_some_and(|x| x > now)).unwrap_or(0)

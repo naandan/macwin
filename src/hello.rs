@@ -2,8 +2,7 @@
 
 use crate::gfx::*;
 
-/// Size of the drawing's own coordinate space.
-pub const W: f32 = 146.0;
+/// Height of the drawing's own coordinate space.
 pub const H: f32 = 66.0;
 
 /// One continuous stroke: start point, then cubic segments (c1, c2, end).
@@ -52,11 +51,16 @@ fn points() -> Vec<(f32, f32)> {
     v
 }
 
+/// Optical centre: halfway between the middle of the outline and the centre of the ink. The
+/// thin tails and tall loops would otherwise make the word look off-centre.
+const CX: f32 = 70.0;
+const CY: f32 = 36.2;
+
 /// Draw the first `progress` (0..1) of the word, scaled to height `h`, centred at (cx, cy).
-pub fn draw(cv: &mut Canvas, cx: f32, cy: f32, h: f32, progress: f32, alpha: f32) {
+pub fn draw(cv: &mut Canvas, cx: f32, cy: f32, h: f32, progress: f32) {
     let pts = points();
     let k = h / H;
-    let map = |p: (f32, f32)| (cx + (p.0 - W / 2.0) * k, cy + (p.1 - H / 2.0) * k);
+    let map = |p: (f32, f32)| (cx + (p.0 - CX) * k, cy + (p.1 - CY) * k);
     let total: f32 = pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum();
     let mut left = total * progress.clamp(0.0, 1.0);
     for w in pts.windows(2) {
@@ -68,7 +72,6 @@ pub fn draw(cv: &mut Canvas, cx: f32, cy: f32, h: f32, progress: f32, alpha: f32
         left -= len;
         let end = (w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t);
         let (a, b) = (map(w[0]), map(end));
-        // Segments overlap at their caps, so fade by mixing with black instead of alpha.
-        cv.line(a.0, a.1, b.0, b.1, 5.2 * k, BLACK.mix(WHITE, alpha));
+        cv.line(a.0, a.1, b.0, b.1, 5.2 * k, WHITE);
     }
 }

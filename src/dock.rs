@@ -7,11 +7,12 @@ use std::time::Instant;
 
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_LWIN};
-use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Shell::HDROP;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::appicons;
+use crate::browser::{self, Inst};
 use crate::config::{self, AppEntry, Config};
 use crate::gfx::*;
 use crate::glass;
@@ -32,7 +33,7 @@ const IGNORED: [&str; 6] =
 #[derive(Clone, PartialEq)]
 pub enum Kind {
     App(usize),
-    Running { path: String },
+    Running { path: String, args: String },
     Launchpad,
     Sep,
     Control,
@@ -47,13 +48,32 @@ struct Item {
     /// Squircle-shaped: gets a soft shadow and darkens when pressed.
     tile: bool,
     process: Option<String>,
+    /// Which windows belong to it (see `browser::assign`).
+    key: Option<String>,
+    /// Browser profile, shown as a badge while several profiles are in the Dock.
+    profile: Option<String>,
+    badge: Option<Icon>,
     running: bool,
     launched: Option<Instant>,
 }
 
+/// A running app that isn't pinned.
+#[derive(Clone, PartialEq)]
+struct Extra {
+    key: String,
+    exe: String,
+    /// Executable or shell:AppsFolder path.
+    path: String,
+    args: String,
+    name: String,
+    icon: Option<String>,
+    profile: Option<String>,
+    hwnd: isize,
+}
+
 impl Item {
     fn simple(kind: Kind, name: &str, icon: Icon, tile: bool) -> Item {
-        Item { kind, name: name.into(), icon, tile, process: None, running: false, launched: None }
+        Item { kind, name: name.into(), icon, tile, process: None, key: None, profile: None, badge: None, running: false, launched: None }
     }
 }
 
@@ -62,8 +82,14 @@ pub struct Dock {
     cfg: Config,
     items: Vec<Item>,
     icon_cache: HashMap<String, (Icon, bool)>,
-    running_extra: Vec<(String, String)>,
+    running_extra: Vec<Extra>,
     windows: Vec<util::WinInfo>,
+    /// Item key of each window.
+    keys: Vec<String>,
+    /// Item under the mouse and since when.
+    rest: Option<(usize, Instant)>,
+    /// Item whose window previews are showing: keeps the Dock up.
+    pub previewing: Option<usize>,
     ww: f32,
     wh: f32,
     hover_t: f32,
@@ -121,6 +147,75 @@ fn custom_icon(cfg: &Config, a: &AppEntry, process: Option<&str>) -> Option<Pixm
     None
 }
 
+/// Lower-case process name of a pinned app, if it is known.
+fn pin_process(a: &AppEntry) -> Option<String> {
+    a.process.clone().map(|p| p.to_ascii_lowercase()).or_else(|| {
+        let path = config::expand_env(&a.path);
+        let p = path.to_ascii_lowercase();
+        if p.ends_with(".exe") {
+            p.rsplit('\\').next().map(String::from)
+        } else if p.ends_with(".lnk") {
+            util::resolve_lnk(&path).map(|t| t.to_ascii_lowercase().rsplit('\\').next().unwrap_or("").to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn id_key(aumid: &str) -> String {
+    format!("id:{}", aumid.to_ascii_lowercase())
+}
+
+fn pin_key(a: &AppEntry) -> Option<String> {
+    match pin_process(a) {
+        Some(p) => Some(browser::key(&p, &browser::inst_of_args(&a.args))),
+        None => a.path.to_ascii_lowercase().strip_prefix("shell:appsfolder\\").map(id_key),
+    }
+}
+
+/// Name, icon and how to start another one, for a running app that isn't pinned.
+fn describe(w: &util::WinInfo, key: &str, separate: bool) -> Extra {
+    let mut e = Extra {
+        key: key.into(),
+        exe: w.exe.clone(),
+        path: w.path.clone(),
+        args: String::new(),
+        name: util::app_display_name(&w.path),
+        icon: None,
+        profile: None,
+        hwnd: w.hwnd.0 as isize,
+    };
+    if let Some(id) = &w.aumid {
+        e.path = format!("shell:AppsFolder\\{id}");
+        e.name = util::app_name(id).unwrap_or(e.name);
+    }
+    match &w.inst {
+        Inst::Profile(p) if separate => {
+            if let Some(x) = browser::profiles(&w.exe).into_iter().find(|x| &x.dir == p) {
+                e.name = format!("{} – {}", e.name, x.name);
+            }
+            e.args = format!("--profile-directory=\"{p}\"");
+            e.profile = Some(p.clone());
+        }
+        Inst::WebApp(a) if separate => {
+            let r = w.relaunch.clone().unwrap_or_default();
+            if !r.name.is_empty() && !r.name.starts_with('@') {
+                e.name = r.name;
+            } else {
+                e.name = util::window_title(w.hwnd);
+            }
+            e.args = match r.command.find("--") {
+                Some(i) => r.command[i..].to_string(),
+                None => format!("--app-id={a}"),
+            };
+            let file = r.icon.rsplit_once(',').map_or(r.icon.as_str(), |x| x.0).trim_matches('"').to_string();
+            e.icon = Some(file).filter(|f| !f.is_empty());
+        }
+        _ => {}
+    }
+    e
+}
+
 impl Dock {
     pub fn new(cfg: Config, env: &mut Env) -> Dock {
         let mut d = Dock {
@@ -130,6 +225,9 @@ impl Dock {
             icon_cache: HashMap::new(),
             running_extra: Vec::new(),
             windows: Vec::new(),
+            keys: Vec::new(),
+            rest: None,
+            previewing: None,
             ww: 0.0,
             wh: 0.0,
             hover_t: 0.0,
@@ -154,7 +252,7 @@ impl Dock {
             bd_gen: env.bd_gen,
             day: util::clock().day,
         };
-        d.windows = util::app_windows();
+        d.read_windows();
         d.compute_running_extra();
         d.build_items();
         d.layout();
@@ -164,19 +262,20 @@ impl Dock {
 
     /// Icon of an app: our own artwork, else its Windows icon on a tile ("mac" style),
     /// or the plain Windows icon ("native"). The flag tells whether it is a squircle.
-    fn icon_for(&mut self, name: &str, path: &str, process: Option<&str>) -> (Icon, bool) {
+    fn icon_for(&mut self, name: &str, path: &str, process: Option<&str>, hwnd: isize) -> (Icon, bool) {
         let mac = self.cfg.dock.icon_style != "native";
         let make = || {
             if let Some(i) = process.filter(|_| mac).and_then(appicons::for_process) {
                 return (i, true);
             }
-            match util::load_icon(path, ICON_PX, false) {
+            let window = || (hwnd != 0).then(|| util::window_icon(HWND(hwnd as *mut _))).flatten();
+            match util::load_icon(path, ICON_PX, path.to_ascii_lowercase().ends_with(".ico")).or_else(window) {
                 Some(pm) if mac => (appicons::tile(&pm), true),
                 Some(pm) => (Icon::new(pm), false),
                 None => (appicons::letter(name), true),
             }
         };
-        self.icon_cache.entry(format!("{mac}|{path}")).or_insert_with(make).clone()
+        self.icon_cache.entry(format!("{mac}|{}|{path}", hwnd != 0)).or_insert_with(make).clone()
     }
 
     /// Adopt changed settings without recreating the window.
@@ -190,11 +289,13 @@ impl Dock {
                 || a.dock.show_running_apps != b.dock.show_running_apps
                 || a.dock.show_control_center != b.dock.show_control_center
                 || a.dock.show_trash != b.dock.show_trash
+                || a.dock.separate_profiles != b.dock.separate_profiles
         };
         self.cfg = cfg;
         if rebuild {
             self.drag = None;
             self.pressed = None;
+            self.previewing = None;
             self.compute_running_extra();
             self.build_items();
         }
@@ -217,22 +318,17 @@ impl Dock {
         let cfg = self.cfg.clone();
         let mut items = Vec::new();
         for (i, a) in cfg.apps.iter().enumerate() {
-            let process = a.process.clone().map(|p| p.to_ascii_lowercase()).or_else(|| {
-                let p = config::expand_env(&a.path).to_ascii_lowercase();
-                if p.ends_with(".exe") {
-                    p.rsplit('\\').next().map(String::from)
-                } else if p.ends_with(".lnk") {
-                    util::resolve_lnk(&config::expand_env(&a.path))
-                        .map(|t| t.to_ascii_lowercase().rsplit('\\').next().unwrap_or("").to_string())
-                } else {
-                    None
-                }
-            });
+            let process = pin_process(a);
             let (icon, tile) = match custom_icon(&cfg, a, process.as_deref()) {
                 Some(pm) => (Icon::new(pm), false),
-                None => self.icon_for(&a.name, &a.path, process.as_deref()),
+                None => self.icon_for(&a.name, &a.path, process.as_deref(), 0),
             };
-            items.push(Item { kind: Kind::App(i), name: a.name.clone(), icon, tile, process, running: false, launched: None });
+            let key = pin_key(a);
+            let profile = match browser::inst_of_args(&a.args) {
+                Inst::Profile(p) => Some(p),
+                _ => None,
+            };
+            items.push(Item { kind: Kind::App(i), name: a.name.clone(), icon, tile, process, key, profile, badge: None, running: false, launched: None });
             if i == 0 && cfg.dock.show_launchpad {
                 items.push(launchpad());
             }
@@ -242,15 +338,18 @@ impl Dock {
         }
         if cfg.dock.show_running_apps && !self.running_extra.is_empty() {
             items.push(separator());
-            for (exe, path) in self.running_extra.clone() {
-                let name = util::app_display_name(&path);
-                let (icon, tile) = self.icon_for(&name, &path, Some(&exe));
+            for e in self.running_extra.clone() {
+                let web = e.icon.as_ref().and_then(|i| util::load_icon(i, ICON_PX, true)).filter(|_| mac).map(|pm| (appicons::tile(&pm), true));
+                let (icon, tile) = web.unwrap_or_else(|| self.icon_for(&e.name, &e.path, Some(&e.exe).filter(|_| e.icon.is_none()).map(|s| s.as_str()), e.hwnd));
                 items.push(Item {
-                    kind: Kind::Running { path: path.clone() },
-                    name,
+                    kind: Kind::Running { path: e.path, args: e.args },
+                    name: e.name,
                     icon,
                     tile,
-                    process: Some(exe),
+                    process: Some(e.exe),
+                    key: Some(e.key),
+                    profile: e.profile,
+                    badge: None,
                     running: true,
                     launched: None,
                 });
@@ -269,11 +368,56 @@ impl Dock {
         }
         // Keep running state across rebuilds.
         for it in &mut items {
-            if let Some(p) = &it.process {
-                it.running = self.windows.iter().any(|w| &w.exe == p);
+            if let Some(k) = &it.key {
+                it.running = self.keys.contains(k);
             }
         }
         self.items = items;
+        self.update_badges();
+    }
+
+    /// Badges tell profiles apart, so they only appear once a browser has two or more icons.
+    fn update_badges(&mut self) {
+        for i in 0..self.items.len() {
+            let Some(exe) = self.items[i].process.clone().filter(|e| browser::is_browser(e)) else { continue };
+            // The plain browser icon stands for whichever profile its windows have.
+            let dir = self.items[i].profile.clone().or_else(|| {
+                let k = self.items[i].key.as_ref()?;
+                let w = self.keys.iter().position(|x| x == k)?;
+                match &self.windows[w].inst {
+                    Inst::Profile(p) => Some(p.clone()),
+                    _ => None,
+                }
+            });
+            let shown = self.items.iter().filter(|o| o.process.as_ref() == Some(&exe) && !o.key.as_ref().is_some_and(|k| k.contains("|app|"))).count();
+            let badge = dir.filter(|_| shown > 1).and_then(|d| browser::profiles(&exe).into_iter().find(|p| p.dir == d));
+            let old = self.items[i].badge.is_some();
+            if old != badge.is_some() {
+                self.dirty = true;
+            }
+            self.items[i].badge = badge.map(|b| b.badge);
+        }
+    }
+
+    fn read_windows(&mut self) {
+        self.windows = util::app_windows();
+        let pins: Vec<(String, Inst)> =
+            self.cfg.apps.iter().filter_map(|a| pin_process(a).map(|p| (p, browser::inst_of_args(&a.args)))).collect();
+        let wins: Vec<(String, Inst)> = self.windows.iter().map(|w| (w.exe.clone(), w.inst.clone())).collect();
+        self.keys = browser::assign(&wins, &pins, self.cfg.dock.separate_profiles);
+        // Store apps are known by their id; the process may be renamed by an update.
+        let ids: Vec<(String, String)> = self
+            .cfg
+            .apps
+            .iter()
+            .filter_map(|a| Some((a.path.to_ascii_lowercase().strip_prefix("shell:appsfolder\\").map(id_key)?, pin_key(a)?)))
+            .collect();
+        for (k, w) in self.keys.iter_mut().zip(&self.windows) {
+            let id = w.aumid.as_ref().map(|a| id_key(a));
+            if let Some((_, pin)) = ids.iter().find(|x| Some(&x.0) == id.as_ref()) {
+                *k = pin.clone();
+            }
+        }
     }
 
     fn size(&self) -> f32 {
@@ -328,29 +472,18 @@ impl Dock {
     }
 
     fn compute_running_extra(&mut self) {
-        let pinned: Vec<String> = self
-            .cfg
-            .apps
-            .iter()
-            .filter_map(|a| {
-                a.process.clone().map(|p| p.to_ascii_lowercase()).or_else(|| {
-                    let p = config::expand_env(&a.path).to_ascii_lowercase();
-                    p.ends_with(".exe").then(|| p.rsplit('\\').next().unwrap_or("").to_string())
-                })
-            })
-            .collect();
-        let mut extra: Vec<(String, String)> = Vec::new();
-        for w in &self.windows {
-            if pinned.contains(&w.exe) || IGNORED.contains(&w.exe.as_str()) || extra.iter().any(|(e, _)| e == &w.exe) {
+        let pinned: Vec<String> = self.cfg.apps.iter().filter_map(pin_key).collect();
+        let mut extra: Vec<Extra> = Vec::new();
+        for (w, key) in self.windows.iter().zip(&self.keys) {
+            if pinned.contains(key) || IGNORED.contains(&w.exe.as_str()) || extra.iter().any(|e| &e.key == key) {
                 continue;
             }
-            extra.push((w.exe.clone(), w.path.clone()));
+            extra.push(describe(w, key, self.cfg.dock.separate_profiles));
         }
         // Stable order: keep previously shown apps where they were.
-        let mut ordered: Vec<(String, String)> =
-            self.running_extra.iter().filter(|(e, _)| extra.iter().any(|(x, _)| x == e)).cloned().collect();
+        let mut ordered: Vec<Extra> = self.running_extra.iter().filter(|e| extra.iter().any(|x| x.key == e.key)).cloned().collect();
         for e in extra {
-            if !ordered.iter().any(|(x, _)| x == &e.0) {
+            if !ordered.iter().any(|x| x.key == e.key) {
                 ordered.push(e);
             }
         }
@@ -358,7 +491,7 @@ impl Dock {
     }
 
     pub fn refresh_running(&mut self) {
-        self.windows = util::app_windows();
+        self.read_windows();
         let day = util::clock().day;
         if day != self.day && self.drag.is_none() {
             self.day = day;
@@ -367,22 +500,66 @@ impl Dock {
             self.layout();
         }
         if self.cfg.dock.show_running_apps {
-            let before: Vec<String> = self.running_extra.iter().map(|(e, _)| e.clone()).collect();
+            let before: Vec<String> = self.running_extra.iter().map(|e| e.key.clone()).collect();
             self.compute_running_extra();
-            let after: Vec<String> = self.running_extra.iter().map(|(e, _)| e.clone()).collect();
+            let after: Vec<String> = self.running_extra.iter().map(|e| e.key.clone()).collect();
             if before != after {
+                self.previewing = None;
                 self.build_items();
                 self.layout();
                 return;
             }
         }
         for it in &mut self.items {
-            let r = it.process.as_ref().is_some_and(|p| self.windows.iter().any(|w| &w.exe == p));
+            let r = it.key.as_ref().is_some_and(|k| self.keys.contains(k));
             if r != it.running {
                 it.running = r;
                 self.dirty = true;
             }
         }
+        self.update_badges();
+    }
+
+    pub fn state(&self) -> String {
+        let mut s = String::new();
+        for (i, it) in self.items.iter().enumerate().filter(|x| x.1.key.is_some()) {
+            s += &format!("dock {:?} key={} windows={} badge={}\n", it.name, it.key.as_deref().unwrap_or(""), self.item_windows(i).len(), it.badge.is_some());
+        }
+        for (w, k) in self.windows.iter().zip(&self.keys) {
+            s += &format!("window {:?} exe={} aumid={:?} inst={:?} relaunch={:?} key={k}\n", util::window_title(w.hwnd), w.exe, w.aumid, w.inst, w.relaunch.as_ref().map(|r| (&r.aumid, &r.command)));
+        }
+        s
+    }
+
+    /// Item the mouse has rested on: (index, centre x, top of the icon), physical pixels.
+    pub fn resting(&self, secs: f32) -> Option<(usize, i32, i32)> {
+        let (i, t) = self.rest?;
+        if t.elapsed().as_secs_f32() < secs || self.pressed.is_some() || self.drag.is_some() {
+            return None;
+        }
+        let &(x, _, sz) = self.geo.get(i)?;
+        // Above the fully magnified icon, so the panel never covers it.
+        let top = self.base_panel.y + PAD - self.size() * (self.mag() - 1.0);
+        Some((i, self.surf.x + ((x + sz / 2.0) * self.s) as i32, self.surf.y + (top * self.s) as i32))
+    }
+
+    /// Program to start for another window or profile.
+    pub fn item_exe(&self, i: usize) -> Option<String> {
+        if let Some(h) = self.item_windows(i).first() {
+            return util::window_process(*h).map(|x| x.1);
+        }
+        match self.item_kind(i)? {
+            Kind::App(a) => {
+                let p = config::expand_env(&self.cfg.apps[a].path);
+                Some(if p.to_ascii_lowercase().ends_with(".lnk") { util::resolve_lnk(&p).unwrap_or(p) } else { p })
+            }
+            Kind::Running { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    pub fn item_icon(&self, i: usize) -> Option<(Icon, Option<Icon>)> {
+        self.items.get(i).map(|it| (it.icon.clone(), it.badge.clone()))
     }
 
     fn compute(&mut self) {
@@ -460,6 +637,10 @@ impl Dock {
             self.my = ly;
             self.dirty = true;
         }
+        let over = self.hovered_index().filter(|_| !dragging);
+        if over != self.rest.map(|r| r.0) {
+            self.rest = over.map(|i| (i, Instant::now()));
+        }
         if dragging {
             self.drag_reorder();
         }
@@ -533,7 +714,7 @@ impl Dock {
             self.edge_since = None;
         }
         if self.revealed {
-            let away = !self.hovering && self.drag.is_none() && c.1 < ps.top - (30.0 * self.s) as i32;
+            let away = !self.hovering && self.previewing.is_none() && self.drag.is_none() && c.1 < ps.top - (30.0 * self.s) as i32;
             if away {
                 let since = *self.leave_since.get_or_insert(now);
                 if (now - since).as_secs_f32() > 0.5 {
@@ -654,6 +835,10 @@ impl Dock {
                 }
                 _ => draw_icon(cv, it, x, y, sz, 1.0, pressed == Some(i)),
             }
+            if let Some(b) = &it.badge {
+                let d = sz * 0.42;
+                cv.icon(b, x + sz - d * 0.86, y + sz - d * 0.86, d, 1.0);
+            }
             if it.running {
                 let c = if dark { WHITE.alpha(0.9) } else { BLACK.alpha(0.7) };
                 cv.circle(x + sz / 2.0, p.y + p.h - 3.2, 2.0, c);
@@ -675,7 +860,7 @@ impl Dock {
             }
         }
 
-        if let Some(i) = hovered {
+        if let Some(i) = hovered.filter(|i| self.previewing != Some(*i)) {
             let (x, y, sz) = self.geo[i];
             let name = self.items[i].name.clone();
             let tw = cv.measure(&name, 13.0, W::Regular);
@@ -712,6 +897,12 @@ impl Dock {
     }
 
     pub fn mouse(&mut self, env: &mut Env, msg: u32, lx: f32, ly: f32) {
+        if msg != WM_MOUSEMOVE {
+            // After a click, no preview until the mouse has left the icon.
+            if let Some(r) = &mut self.rest {
+                r.1 = Instant::now() + std::time::Duration::from_secs(3600);
+            }
+        }
         match msg {
             WM_LBUTTONDOWN => {
                 self.pressed = self.hit(lx, ly);
@@ -796,8 +987,15 @@ impl Dock {
         self.items.get(i).map(|it| it.name.clone()).unwrap_or_default()
     }
     pub fn item_windows(&self, i: usize) -> Vec<HWND> {
-        let Some(p) = self.items.get(i).and_then(|it| it.process.clone()) else { return vec![] };
-        self.windows.iter().filter(|w| w.exe == p).map(|w| w.hwnd).collect()
+        let Some(k) = self.items.get(i).and_then(|it| it.key.as_ref()) else { return vec![] };
+        self.windows.iter().zip(&self.keys).filter(|(_, x)| *x == k).map(|(w, _)| w.hwnd).collect()
+    }
+    /// The running, unpinned item as something that can be pinned.
+    pub fn item_entry(&self, i: usize) -> Option<AppEntry> {
+        let it = self.items.get(i)?;
+        let Kind::Running { path, args } = &it.kind else { return None };
+        let icon = self.running_extra.iter().find(|e| Some(&e.key) == it.key.as_ref()).and_then(|e| e.icon.clone());
+        Some(AppEntry { name: it.name.clone(), path: path.clone(), args: args.clone(), process: it.process.clone(), icon })
     }
     pub fn item_process(&self, i: usize) -> Option<String> {
         self.items.get(i).and_then(|it| it.process.clone())
@@ -816,12 +1014,15 @@ impl Dock {
                 }
                 match &kind {
                     Kind::App(ai) => util::launch(&self.cfg.apps[*ai]),
-                    Kind::Running { path } => util::shell_open(path, "", None),
-                    _ => {}
+                    _ => {
+                        if let Some(e) = self.item_entry(i) {
+                            util::launch(&e);
+                        }
+                    }
                 }
                 self.items[i].launched = Some(Instant::now());
             }
-            Kind::Launchpad => util::send_keys(&[], VK_LWIN),
+            Kind::Launchpad => env.actions.push(Action::ToggleLaunchpad),
             Kind::Control => env.actions.push(Action::ToggleCC),
             Kind::Trash => util::shell_open("explorer.exe", "shell:RecycleBinFolder", None),
             Kind::Sep => {}
@@ -830,12 +1031,8 @@ impl Dock {
 
     pub fn drop_files(&mut self, drop: HDROP, env: &mut Env) {
         let mut added = Vec::new();
-        unsafe {
-            let n = DragQueryFileW(drop, u32::MAX, None);
-            for i in 0..n {
-                let mut buf = [0u16; 1024];
-                let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-                let path = String::from_utf16_lossy(&buf[..len]);
+        {
+            for path in util::dropped(drop) {
                 let p = std::path::Path::new(&path);
                 let lower = path.to_ascii_lowercase();
                 let process = if lower.ends_with(".exe") {
@@ -852,9 +1049,10 @@ impl Dock {
                 } else {
                     p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| path.clone())
                 };
-                added.push(AppEntry { name, path, args: String::new(), process, icon: None });
+                // A browser's profile shortcut: remember which profile it is.
+                let args = if lower.ends_with(".lnk") && process.as_deref().is_some_and(browser::is_browser) { util::lnk_args(&path) } else { String::new() };
+                added.push(AppEntry { name, path, args, process, icon: None });
             }
-            DragFinish(drop);
         }
         if !added.is_empty() {
             env.actions.push(Action::AddApps(added));

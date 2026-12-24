@@ -7,7 +7,7 @@ use crate::config::WidgetCfg;
 use crate::gfx::*;
 use crate::menu::{Anchor, Popup};
 use crate::settings::Pane;
-use crate::sys::{Media, Weather};
+use crate::sys::{Hour, Media, Weather};
 use crate::*;
 
 const W: f32 = 1440.0;
@@ -43,7 +43,7 @@ pub fn run(dir: &str, scale: f32) {
     let _ = std::fs::create_dir_all(dir);
     let s = scale;
     let apps = |n: &str, exe: &str| AppEntry { name: n.into(), path: exe.into(), args: String::new(), process: Some(exe.into()), icon: None };
-    let mut cfg = Config { widgets: config::default_widgets(), ..Default::default() };
+    let mut cfg = Config { location: config::LocationCfg { city: "Coblong".into(), region: "Kota Bandung, Jawa Barat".into(), latitude: -6.885, longitude: 107.613 }, widgets: config::default_widgets(), ..Default::default() };
     cfg.dock.show_running_apps = false;
     cfg.apps = vec![
         apps("File Explorer", "explorer.exe"),
@@ -62,16 +62,20 @@ pub fn run(dir: &str, scale: f32) {
         apps("Settings", "systemsettings.exe"),
     ];
     let mon = RECT { left: 0, top: 0, right: (W * s) as i32, bottom: (H * s) as i32 };
+    let hours = [(10, 29.0, 2, 10), (11, 30.0, 2, 10), (12, 31.0, 1, 20), (13, 32.0, 80, 55), (14, 31.0, 80, 60), (15, 30.0, 61, 45), (16, 29.0, 3, 20), (17, 28.0, 2, 10)]
+        .map(|(h, temp, code, rain)| Hour { h, temp, code, is_day: true, rain })
+        .to_vec();
     let mut env = Env {
         scr: Screen { s, mon, work: mon },
         cfg: cfg.clone(),
         dark: true,
         sys: SysState {
-            weather: Some(Weather { temp: 29.0, high: 32.0, low: 24.0, code: 2, is_day: true, utc_offset: 7.0 }),
+            weather: Some(Weather { temp: 29.0, high: 32.0, low: 24.0, code: 2, is_day: true, utc_offset: 7.0, feels: 33.0, humidity: 74, hours }),
             media: None,
             wifi: Some(true),
             bluetooth: Some(true),
             brightness: Some(0.7),
+            locate: Default::default(),
         },
         vol: Some((0.55, false)),
         battery: Some(Battery { percent: 82, charging: false }),
@@ -88,8 +92,10 @@ pub fn run(dir: &str, scale: f32) {
         glass: Default::default(),
         bd_gen: 1,
         fg_rect: None,
+        apps: sample_apps(),
+        used: Default::default(),
     };
-    let media = Media { title: "Golden Hour".into(), artist: "Sample Artist".into(), source: "Media Player".into(), playing: true, art: None };
+    let media = Media { title: "Golden Hour".into(), artist: "Sample Artist".into(), source: "Media Player".into(), playing: true, art: Some(cover()), tint: Some(Rgba::rgb(255, 176, 92)), pos: 73.0, len: 214.0, at: None };
     let save = |pm: &Pixmap, name: &str| {
         pm.save_png(std::path::Path::new(dir).join(format!("{name}.png"))).expect("write snapshot");
     };
@@ -137,7 +143,7 @@ pub fn run(dir: &str, scale: f32) {
         mb.demo_open();
         stamp(&mut d, mb.snapshot(&env), 0, 0);
         let (x, y) = (notch.surf.x, notch.surf.y);
-        stamp(&mut d, notch.snapshot(&env, 7), x, y);
+        stamp(&mut d, notch.snapshot(&env, 11), x, y);
         let (x, y) = (dock.surf.x, dock.surf.y);
         stamp(&mut d, dock.snapshot(&env, None), x, y);
         let mut a = dialog::Dialog::new(&env, dialog::Kind::Shutdown);
@@ -153,7 +159,7 @@ pub fn run(dir: &str, scale: f32) {
         save(&d, &format!("desktop_menu_{tag}"));
 
         // Every settings pane.
-        for (pane, name) in [(Pane::General, "general"), (Pane::Dock, "dock"), (Pane::MenuBar, "menubar"), (Pane::Control, "control"), (Pane::Notch, "notch"), (Pane::Widgets, "widgets")] {
+        for (pane, name) in [(Pane::General, "general"), (Pane::Dock, "dock"), (Pane::MenuBar, "menubar"), (Pane::Control, "control"), (Pane::Notch, "notch"), (Pane::Launchpad, "launchpad"), (Pane::Notifications, "notifications"), (Pane::Widgets, "widgets")] {
             let mut st = settings::Settings::new(&env, pane);
             let (x, y) = (st.surf.x, st.surf.y);
             let pm = st.snapshot(&env);
@@ -184,17 +190,122 @@ pub fn run(dir: &str, scale: f32) {
         for style in ["notch", "island"] {
             env.cfg.notch.style = style.into();
             notch.relayout(&env);
-            for m in 0..8u8 {
-                env.sys.media = matches!(m, 2 | 3).then(|| media.clone());
+            for m in 0..15u8 {
+                env.sys.media = matches!(m, 2..=4).then(|| media.clone());
                 let mut back = base.pm.clone();
                 stamp(&mut back, mb.snapshot(&env), 0, 0);
                 let (x, y) = (notch.surf.x, notch.surf.y);
                 stamp(&mut back, notch.snapshot(&env, m), x, y);
-                if let Some(c) = IntRect::from_xywh(x, y, (480.0 * s) as u32, (220.0 * s) as u32).and_then(|r| back.clone_rect(r)) {
+                if let Some(c) = IntRect::from_xywh(x, y, (480.0 * s) as u32, (240.0 * s) as u32).and_then(|r| back.clone_rect(r)) {
                     save(&c, &format!("{style}_{m}_{tag}"));
                 }
             }
             env.sys.media = None;
         }
+
+        // Glass notch.
+        env.cfg.notch.style = "notch".into();
+        env.cfg.notch.material = "glass".into();
+        notch.relayout(&env);
+        for m in [0u8, 3] {
+            let mut back = base.pm.clone();
+            stamp(&mut back, mb.snapshot(&env), 0, 0);
+            let (x, y) = (notch.surf.x, notch.surf.y);
+            stamp(&mut back, notch.snapshot(&env, m), x, y);
+            if let Some(c) = IntRect::from_xywh(x, y, (480.0 * s) as u32, (240.0 * s) as u32).and_then(|r| back.clone_rect(r)) {
+                save(&c, &format!("notch_glass_{m}_{tag}"));
+            }
+        }
+        env.cfg = cfg.clone();
+        dock.set_cfg(cfg.clone(), &env);
+
+        // Search, notifications, window previews.
+        let desk = |dock: &mut dock::Dock, mb: &mut menubar::MenuBar| {
+            let mut d = base.pm.clone();
+            stamp(&mut d, mb.snapshot(&env), 0, 0);
+            let (x, y) = (dock.surf.x, dock.surf.y);
+            stamp(&mut d, dock.snapshot(&env, None), x, y);
+            d
+        };
+        let mut d = desk(&mut dock, &mut mb);
+        let mut sp = spotlight::Spotlight::new(&env, &Default::default());
+        let (x, y) = (sp.surf.x, sp.surf.y);
+        stamp(&mut d, sp.snapshot(&env, "ca"), x, y);
+        save(&d, &format!("search_{tag}"));
+        save(sp.snapshot(&env, "125000 * 12%"), &format!("search_sum_{tag}"));
+
+        let mut d = desk(&mut dock, &mut mb);
+        let mut nt = notify::Notifications::new(&env);
+        let shots = nt.demo(&env, sample_notes());
+        stamp(&mut d, shots[0].0, shots[0].1, shots[0].2);
+        save(&d, &format!("banners_{tag}"));
+        let mut d = desk(&mut dock, &mut mb);
+        stamp(&mut d, shots[1].0, shots[1].1, shots[1].2);
+        save(&d, &format!("notification_center_{tag}"));
+
+        let mut d = desk(&mut dock, &mut mb);
+        let icon = (appicons::for_process("windowsterminal.exe").unwrap(), Some(browser::badge("Work", None)));
+        let at = (mon.right / 2, mon.bottom - (100.0 * s) as i32);
+        let p = preview::Preview::snapshot(&env, "Terminal – Work", icon, &["Release notes – Work", "Mail (3)"], at);
+        stamp(&mut d, &p.surf.cv.pm, p.surf.x, p.surf.y);
+        save(&d, &format!("preview_{tag}"));
+
+        let mut lp = launchpad::Launchpad::new(&env);
+        save(lp.snapshot(), &format!("launchpad_{tag}"));
+        save(locpicker::Picker::new(&env).snapshot(&env, "coblong"), &format!("location_{tag}"));
     }
+}
+
+/// Made-up album cover.
+fn cover() -> std::sync::Arc<Pixmap> {
+    let mut cv = Canvas::new(128.0, 128.0, 1.0);
+    cv.rrect_vgrad(0.0, 0.0, 128.0, 128.0, 0.0, Rgba::rgb(255, 190, 92), Rgba::rgb(214, 72, 98));
+    cv.circle(64.0, 70.0, 30.0, Rgba(255, 240, 210, 235));
+    cv.rrect_vgrad(0.0, 84.0, 128.0, 44.0, 0.0, Rgba::rgb(120, 48, 110), Rgba::rgb(52, 24, 72));
+    std::sync::Arc::new(cv.pm)
+}
+
+fn sample_apps() -> apps::Apps {
+    let own = [
+        ("File Explorer", "explorer.exe"),
+        ("Mail", "olk.exe"),
+        ("Photos", "photos.exe"),
+        ("Camera", "windowscamera.exe"),
+        ("Calendar", "hxcalendarappimm.exe"),
+        ("Notepad", "notepad.exe"),
+        ("Media Player", "wmplayer.exe"),
+        ("Microsoft Store", "winstore.app.exe"),
+        ("Paint", "mspaint.exe"),
+        ("Clock", "time.exe"),
+        ("Calculator", "calculatorapp.exe"),
+        ("Terminal", "windowsterminal.exe"),
+        ("Task Manager", "taskmgr.exe"),
+        ("Settings", "systemsettings.exe"),
+    ];
+    let others = "Atlas,Beacon,Canvas,Drift,Ember,Fjord,Grove,Harbor,Iris,Juniper,Kite,Lumen,Meadow,Nimbus,Orbit,Prism,Quill,Ripple,Summit,Tidal,Umbra,Vector,Willow,Zephyr";
+    let app = |n: &str, icon| apps::AppInfo { name: n.into(), id: n.into(), target: None, system: false, icon };
+    let a = apps::Apps::default();
+    a.set(
+        own.iter().map(|(n, p)| app(n, appicons::for_process(p))).chain(others.split(',').map(|n| app(n, Some(appicons::letter(n))))).collect(),
+    );
+    a
+}
+
+fn sample_notes() -> Vec<notify::Note> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) + 11_644_473_600;
+    let n = |id, app: &str, exe: &str, title: &str, body: &str, ago: i64| notify::Note {
+        id,
+        app: app.into(),
+        aumid: String::new(),
+        title: title.into(),
+        body: body.into(),
+        icon: appicons::for_process(exe),
+        time: now - ago * 60,
+    };
+    vec![
+        n(2, "Mail", "olk.exe", "Weekly report", "The numbers for this week are in. Have a look before the meeting at two, please.", 0),
+        n(1, "Calendar", "hxcalendarappimm.exe", "Design review", "Starts in 15 minutes", 1),
+        n(3, "Photos", "photos.exe", "New memory", "A weekend in the mountains", 48),
+        n(4, "Microsoft Store", "winstore.app.exe", "Updates installed", "3 apps were updated", 190),
+    ]
 }

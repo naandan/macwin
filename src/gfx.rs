@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::*;
@@ -690,7 +691,7 @@ pub fn halve(src: &Pixmap) -> Option<Pixmap> {
 
 /// An image with pre-filtered smaller versions, so shrinking it stays smooth.
 #[derive(Clone)]
-pub struct Icon(Rc<Vec<Pixmap>>);
+pub struct Icon(Arc<Vec<Pixmap>>);
 
 impl Icon {
     pub fn new(pm: Pixmap) -> Icon {
@@ -699,7 +700,7 @@ impl Icon {
             let Some(h) = halve(v.last().unwrap()) else { break };
             v.push(h);
         }
-        Icon(Rc::new(v))
+        Icon(Arc::new(v))
     }
 
     /// Smallest level that is still at least `px` wide.

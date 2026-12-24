@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Config {
@@ -23,6 +23,12 @@ pub struct Config {
     pub notch: NotchCfg,
     #[serde(default)]
     pub control_center: ControlCfg,
+    #[serde(default)]
+    pub launchpad: LaunchpadCfg,
+    #[serde(default)]
+    pub search: SearchCfg,
+    #[serde(default)]
+    pub notifications: NotificationsCfg,
     #[serde(default)]
     pub weather: WeatherCfg,
     /// Size for new widgets, and the last size chosen for all of them.
@@ -95,7 +101,7 @@ impl Default for GlassSet {
             dock: g(45.0, 45.0),
             menubar: g(55.0, 60.0),
             control_center: g(60.0, 65.0),
-            notch: g(60.0, 100.0),
+            notch: g(60.0, 45.0),
             menus: g(60.0, 78.0),
             widgets: g(55.0, 62.0),
         }
@@ -107,10 +113,17 @@ impl Default for GlassSet {
 pub struct NotchCfg {
     /// "notch" = attached to the top edge like a MacBook, "island" = floating pill.
     pub style: String,
+    /// "black" like the real (hardware) notch, or "glass".
+    pub material: String,
     /// Resting width in logical pixels.
     pub width: f32,
     pub show_weather: bool,
     pub show_battery: bool,
+    pub show_prayer: bool,
+    /// Announce the next prayer 10 minutes ahead and when its time has come.
+    pub prayer_alerts: bool,
+    /// Charging, low battery, Wi-Fi, Bluetooth and Caps Lock.
+    pub alerts: bool,
     /// Expand when the mouse rests on it (otherwise only on click).
     pub expand_on_hover: bool,
     /// Show volume changes in the notch.
@@ -125,9 +138,13 @@ impl Default for NotchCfg {
     fn default() -> Self {
         NotchCfg {
             style: "notch".into(),
+            material: "black".into(),
             width: 220.0,
             show_weather: true,
             show_battery: true,
+            show_prayer: true,
+            prayer_alerts: true,
+            alerts: true,
             expand_on_hover: true,
             volume_hud: true,
             hello: true,
@@ -180,6 +197,10 @@ pub struct DockCfg {
     /// "smart" = hide when a window overlaps the Dock or an app is full screen,
     /// "always" = only show when the mouse touches the bottom edge, "never".
     pub autohide: String,
+    /// One Dock icon per browser profile and web app instead of one per browser.
+    pub separate_profiles: bool,
+    /// Live window previews when the mouse rests on a running app.
+    pub previews: bool,
 }
 
 impl Default for DockCfg {
@@ -200,6 +221,8 @@ impl Default for DockCfg {
             hide_taskbar: true,
             reserve_space: false,
             autohide: "smart".into(),
+            separate_profiles: true,
+            previews: true,
         }
     }
 }
@@ -242,12 +265,67 @@ pub struct WeatherCfg {
     pub fahrenheit: bool,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct LaunchpadCfg {
+    /// "name", "used" (most opened first) or "custom" (drag to arrange).
+    pub sort: String,
+    /// Leave out uninstallers, help files and Windows' own tools.
+    pub hide_system: bool,
+    /// App ids hidden by hand.
+    pub hidden: Vec<String>,
+    /// App ids in the user's own order.
+    pub order: Vec<String>,
+    pub icon_size: f32,
+}
+
+impl Default for LaunchpadCfg {
+    fn default() -> Self {
+        LaunchpadCfg { sort: "name".into(), hide_system: true, hidden: vec![], order: vec![], icon_size: 80.0 }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct SearchCfg {
+    /// "ctrl", "alt" (both + Space) or "off".
+    pub hotkey: String,
+    pub files: bool,
+    pub web: bool,
+}
+
+impl Default for SearchCfg {
+    fn default() -> Self {
+        SearchCfg { hotkey: "ctrl".into(), files: true, web: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct NotificationsCfg {
+    pub enabled: bool,
+    /// Keep Windows' own banner off the screen while MacWin shows its own.
+    pub hide_windows: bool,
+    /// Seconds a banner stays.
+    pub seconds: f32,
+    /// Collect notifications silently.
+    pub dnd: bool,
+}
+
+impl Default for NotificationsCfg {
+    fn default() -> Self {
+        NotificationsCfg { enabled: true, hide_windows: true, seconds: 5.0, dnd: false }
+    }
+}
+
 /// The one location MacWin knows about. `city` is only a label: the coordinates count, so any
 /// place can be entered in config.toml.
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct LocationCfg {
     pub city: String,
+    /// What `city` belongs to, e.g. "Kota Bandung, Jawa Barat".
+    pub region: String,
     pub latitude: f64,
     pub longitude: f64,
 }
@@ -255,7 +333,7 @@ pub struct LocationCfg {
 impl Default for LocationCfg {
     fn default() -> Self {
         let (city, latitude, longitude) = CITIES[0];
-        LocationCfg { city: city.into(), latitude, longitude }
+        LocationCfg { city: city.into(), region: String::new(), latitude, longitude }
     }
 }
 
@@ -442,6 +520,16 @@ fn parse(text: &str) -> Result<(Config, bool), toml::de::Error> {
             c.location = w;
         }
     }
+    if c.version < 4 {
+        // A translucent notch used to be chosen by lowering its opacity.
+        let old = toml::from_str::<toml::Value>(text)
+            .ok()
+            .and_then(|v| v.get("glass")?.get("notch")?.get("opacity").and_then(|o| o.as_float().or(o.as_integer().map(|i| i as f64))));
+        match old {
+            Some(o) if o < 99.5 => c.notch.material = "glass".into(),
+            _ => c.glass.notch.opacity = GlassSet::default().notch.opacity,
+        }
+    }
     c.version = VERSION;
     Ok((c, upgraded))
 }
@@ -509,6 +597,14 @@ mod tests {
         assert!(c.weather.fahrenheit);
         assert_eq!(c.appearance.theme, "system");
         assert!(c.glass == GlassSet::default());
+    }
+
+    #[test]
+    fn v3_notch_opacity_becomes_a_material() {
+        let (c, _) = parse("version = 3\n[glass.notch]\nopacity = 100.0\n").unwrap();
+        assert_eq!((c.notch.material.as_str(), c.glass.notch.opacity), ("black", 45.0));
+        let (c, _) = parse("version = 3\n[glass.notch]\nopacity = 60.0\n").unwrap();
+        assert_eq!((c.notch.material.as_str(), c.glass.notch.opacity), ("glass", 60.0));
     }
 
     #[test]
