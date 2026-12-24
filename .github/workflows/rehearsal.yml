@@ -19,9 +19,9 @@ jobs:
           '{"name":"Test.MacWin","publisher":"CN=MacWin Test","publisherName":"MacWin Test","displayName":"Macwin"}' | Set-Content id.json
           packaging/pack.ps1 -Exe target/x86_64-pc-windows-msvc/release/macwin.exe -Arch x64 -Out m.msix -Identity id.json
           $c = New-SelfSignedCertificate -Type Custom -Subject "CN=MacWin Test" -KeyUsage DigitalSignature -CertStoreLocation Cert:\CurrentUser\My -TextExtension "2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}"
-          Export-Certificate $c -FilePath c.cer | Out-Null
-          Import-Certificate c.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
-          Import-Certificate c.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          Export-Certificate -Cert $c -FilePath c.cer | Out-Null
+          Import-Certificate -FilePath c.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          Import-Certificate -FilePath c.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
           $st = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1).FullName
           Copy-Item m.msix signed.msix
           & $st sign /fd SHA256 /sha1 $c.Thumbprint signed.msix

@@ -126,7 +126,7 @@ MacWin tidak punya akun, iklan, atau pelacakan. Yang keluar dari PC hanya:
 - koordinat lokasi yang dipilih, ke api.open-meteo.com, untuk cuaca;
 - kata yang dicari, ke Google, hanya saat kamu memilih "Search the web" di Search.
 
-Notifikasi, daftar app, dan pengaturan hanya dibaca dan disimpan di PC.
+Notifikasi, daftar app, dan pengaturan hanya dibaca dan disimpan di PC. Selengkapnya: [PRIVACY.md](PRIVACY.md).
 
 ## Lisensi
 
