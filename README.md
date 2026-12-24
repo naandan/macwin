@@ -1,4 +1,4 @@
-# MacWin: tampilan macOS untuk Windows (Rust)
+# MacWin: dock, menu bar, dan notch untuk Windows (Rust)
 
 ## Pasang
 
@@ -16,10 +16,10 @@ Satu program (`macwin.exe`) yang menambahkan:
 | Komponen | Fitur |
 |---|---|
 | **Menu Bar** (atas) | Menu ⌘ (About This PC, System Settings, MacWin Settings, Force Quit, Sleep/Restart/Shut Down, Lock, Log Out), nama app aktif, menu **File / Edit / View / Window / Help** yang benar-benar bekerja (mengirim shortcut standar ke app aktif), baterai, volume, Wi-Fi, Search, Control Center, jam dan tanggal. Ruang layar dicadangkan, jadi jendela maximize tidak menutupinya. Warnanya mengikuti tema terang/gelap Windows. |
-| **Dock** (bawah) | Tiga gaya (Floating, Attached, Full Width), ikon bergaya macOS, magnifikasi, label, titik app yang berjalan, Launchpad, **app yang sedang berjalan ikut tampil** (karena taskbar disembunyikan), bounce saat launch, drag & drop untuk menambah app, **drag ikon untuk mengurutkan** (tarik ke atas keluar Dock untuk menghapus), menu klik kanan (Move Left/Right, Keep in Dock, Remove, Quit, Show in File Explorer, Dock Settings). **Pratinjau jendela**: diamkan mouse di atas app yang berjalan untuk melihat isi jendelanya, lalu klik untuk membuka atau × untuk menutup. **Multi profil browser**: tiap profil Chrome/Edge/Brave dan tiap web app punya ikon sendiri dengan badge foto profil; klik kanan > Open Profile untuk membuka profil lain. **Auto-hide**: bersembunyi saat jendela menutupinya (maximize) atau app layar penuh, lalu muncul saat mouse menyentuh tepi bawah layar. |
+| **Dock** (bawah) | Tiga gaya (Floating, Attached, Full Width), ikon bergaya macOS, magnifikasi, label, titik app yang berjalan, tombol Apps, **app yang sedang berjalan ikut tampil** (karena taskbar disembunyikan), bounce saat launch, drag & drop untuk menambah app, **drag ikon untuk mengurutkan** (tarik ke atas keluar Dock untuk menghapus), menu klik kanan (Move Left/Right, Keep in Dock, Remove, Quit, Show in File Explorer, Dock Settings). **Pratinjau jendela**: diamkan mouse di atas app yang berjalan untuk melihat isi jendelanya, lalu klik untuk membuka atau × untuk menutup. **Multi profil browser**: tiap profil Chrome/Edge/Brave dan tiap web app punya ikon sendiri dengan badge foto profil; klik kanan > Open Profile untuk membuka profil lain. **Auto-hide**: bersembunyi saat jendela menutupinya (maximize) atau app layar penuh, lalu muncul saat mouse menyentuh tepi bawah layar. |
 | **Taskbar Windows** | Disembunyikan otomatis selama MacWin berjalan dan **dikembalikan saat keluar** |
-| **Notch** | Dua gaya: **Attached** (menempel di tepi atas seperti MacBook) atau **Dynamic Island** (pil mengambang), berbahan **hitam** (seperti notch asli) atau **kaca**. Menyapa dengan tulisan tangan **hello** saat mulai. Saat diam bergantian menampilkan cuaca, baterai (atau CPU di PC desktop), dan sholat berikutnya; saat ada musik atau timer, itu yang tampil. Memberi tahu perubahan volume, lagu, pengisian daya, baterai lemah, Wi-Fi, Bluetooth, Caps Lock, dan waktu sholat (10 menit sebelumnya dan saat masuk). Hover untuk membuka delapan halaman: **Home**, **Music** (dengan bilah posisi yang bisa digeser), **Weather** (per jam), **Prayer**, **Timer**, **Shelf** (taruh file sementara, lalu tarik ke app lain), **Calendar**, **System**. |
-| **Launchpad** | Semua app terpasang dalam kisi layar penuh. Ketik untuk mencari, urutkan menurut nama, paling sering dipakai, atau susunan sendiri (drag). App sistem bisa disembunyikan sekaligus, app lain satu per satu lewat klik kanan. Tarik ke bawah untuk menaruhnya di Dock. |
+| **Notch** | Dua gaya: **Attached** (menempel di tepi atas seperti MacBook) atau **Floating** (pil mengambang), berbahan **hitam** (seperti notch asli) atau **kaca**. Menyapa dengan tulisan tangan **hello** saat mulai. Saat diam bergantian menampilkan cuaca, baterai (atau CPU di PC desktop), dan sholat berikutnya; saat ada musik atau timer, itu yang tampil. Memberi tahu perubahan volume, lagu, pengisian daya, baterai lemah, Wi-Fi, Bluetooth, Caps Lock, dan waktu sholat (10 menit sebelumnya dan saat masuk). Hover untuk membuka delapan halaman: **Home**, **Music** (dengan bilah posisi yang bisa digeser), **Weather** (per jam), **Prayer**, **Timer**, **Shelf** (taruh file sementara, lalu tarik ke app lain), **Calendar**, **System**. |
+| **Apps** | Semua app terpasang dalam kisi layar penuh. Ketik untuk mencari, urutkan menurut nama, paling sering dipakai, atau susunan sendiri (drag). App sistem bisa disembunyikan sekaligus, app lain satu per satu lewat klik kanan. Tarik ke bawah untuk menaruhnya di Dock. |
 | **Search** | `Ctrl+Space` atau ikon kaca pembesar: app, file, halaman Settings, perintah (Shut Down, Sleep, dan lain-lain), kalkulator, dan pencarian web. |
 | **Notifikasi** | Banner bergaya macOS di kanan atas menggantikan banner Windows, Notification Center di balik jam, dan Do Not Disturb. |
 | **Control Center** | Wi-Fi, Bluetooth, Airplane, Dark Mode, Screen Mirroring, Screenshot, slider kecerahan dan volume, Now Playing, baterai, Settings |
@@ -39,7 +39,7 @@ Buka **menu ⌘ > MacWin Settings…** (atau tombol Settings di Control Center).
 - **Menu Bar**: tinggi, blur, opacity, item yang tampil, format jam
 - **Control Center**: blur, opacity, modul yang tampil
 - **Notch**: gaya, bahan (hitam/kaca), lebar, isi, pemberitahuan, sapaan hello (dengan tombol pratinjau)
-- **Launchpad & Search**: urutan, app sistem, ukuran ikon, shortcut (Ctrl+Space, Alt+Space, atau mati), cari file, cari web
+- **Apps & Search**: urutan, app sistem, ukuran ikon, shortcut (Ctrl+Space, Alt+Space, atau mati), cari file, cari web
 - **Notifications**: nyala/mati, sembunyikan banner Windows, lama tampil, Do Not Disturb, izin
 - **Widgets**: ukuran, blur, opacity, widget yang tampil
 
@@ -69,8 +69,9 @@ MacWin tidak menyertakan ikon Apple, karena ikon tersebut adalah karya berhak ci
 ```powershell
 macwin.exe                    # jalankan
 macwin.exe --quit             # tutup instance yang berjalan dengan rapi
-macwin.exe --launchpad        # buka Launchpad
+macwin.exe --launchpad        # buka Apps
 macwin.exe --search           # buka Search
+macwin.exe --login on|off     # Open at login
 macwin.exe --restore-taskbar  # darurat: munculkan lagi taskbar Windows
 macwin.exe --snapshot <dir> [skala]  # render semua komponen ke PNG dengan data contoh
 ```
@@ -85,7 +86,7 @@ cargo build --release
 .\target\release\macwin.exe
 ```
 
-GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v0.3.1` (harus sama dengan versi di `Cargo.toml`) mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
+GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan merge ke `main` menerbitkan rilis (`release.yml`) kalau `version` di `Cargo.toml` belum pernah dirilis: build x64 dan ARM64, tag, dan Release dibuat otomatis. Kalau versinya tidak berubah, tidak ada yang di-build.
 
 ## Struktur kode
 
@@ -96,7 +97,7 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 - `src/settings.rs`, `src/dialog.rs`, `src/menu.rs`: jendela Settings, dialog, dan menu
 - `src/glass.rs`: material kaca (blur, tint, tepi)
 - `src/symbols.rs`, `src/appicons.rs`, `src/hello.rs`: simbol, ikon app, dan tulisan hello (vektor)
-- `src/launchpad.rs`, `src/spotlight.rs`, `src/apps.rs`: Launchpad, Search, daftar app
+- `src/launchpad.rs`, `src/spotlight.rs`, `src/apps.rs`: Apps, Search, daftar app
 - `src/notify.rs`: banner dan Notification Center
 - `src/preview.rs`, `src/browser.rs`: pratinjau jendela, profil browser
 - `src/places.rs`, `src/locpicker.rs`: data kecamatan dan pemilih lokasi
@@ -105,6 +106,8 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 - `src/gfx.rs`: rendering `tiny-skia` dan teks `fontdue`
 - `src/sys.rs`: thread latar untuk media, radio, kecerahan, cuaca
 - `src/wmi.rs`, `src/http.rs`: kecerahan layar, unduh cuaca
+- `src/store.rs`: penyesuaian untuk versi Microsoft Store (MSIX)
+- `packaging/`: paket MSIX, dan teks untuk Store
 - `src/audio.rs`, `src/util.rs`, `src/config.rs`
 
 ## Batasan
@@ -123,7 +126,7 @@ MacWin tidak punya akun, iklan, atau pelacakan. Yang keluar dari PC hanya:
 - koordinat lokasi yang dipilih, ke api.open-meteo.com, untuk cuaca;
 - kata yang dicari, ke Google, hanya saat kamu memilih "Search the web" di Search.
 
-Notifikasi, daftar app, dan pengaturan hanya dibaca dan disimpan di PC.
+Notifikasi, daftar app, dan pengaturan hanya dibaca dan disimpan di PC. Selengkapnya: [PRIVACY.md](PRIVACY.md).
 
 ## Lisensi
 
@@ -133,4 +136,4 @@ MacWin berlisensi [MIT](LICENSE). Komponen pihak ketiga tercantum di [THIRD-PART
 - Koordinat kecamatan: [geografis](https://github.com/drizki/geografis) (MIT), sebagian dari © kontributor OpenStreetMap. Titik tengah perkiraan; pembuatnya meminta datanya tidak diperjualbelikan.
 - Cuaca: [Open-Meteo.com](https://open-meteo.com) (CC BY 4.0), layanan gratisnya untuk pemakaian nonkomersial.
 
-MacWin adalah proyek independen, tidak berafiliasi dengan atau didukung oleh Apple maupun Microsoft. macOS, Dynamic Island, dan Launchpad adalah merek Apple Inc.; Windows adalah merek Microsoft Corporation.
+MacWin adalah proyek independen, tidak berafiliasi dengan atau didukung oleh Apple maupun Microsoft. macOS adalah merek Apple Inc.; Windows adalah merek Microsoft Corporation.

@@ -98,7 +98,7 @@ impl Launchpad {
     pub fn new(env: &Env) -> Launchpad {
         let (s, m) = (env.scr.s, env.scr.mon);
         let (w, h) = ((m.right - m.left) as f32 / s, (m.bottom - m.top) as f32 / s);
-        let mut surf = Surface::window("MacWin Launchpad", w, h, s, true);
+        let mut surf = Surface::window("MacWin Apps", w, h, s, true);
         surf.resize(w, h, s);
         surf.x = m.left;
         surf.y = m.top;

@@ -25,6 +25,7 @@ mod preview;
 mod settings;
 mod snapshot;
 mod spotlight;
+mod store;
 mod symbols;
 mod sys;
 mod taskbar;
@@ -660,7 +661,7 @@ impl App {
         }
     }
 
-    /// What is going on, as text: for the live test and bug reports (MACWIN_STATE=<file>).
+    /// What is going on, as text: for the live test and bug reports (--state <file>).
     fn state(&mut self) -> String {
         let a = self.env.apps.get();
         let mut s = format!(
@@ -671,6 +672,7 @@ impl App {
             self.env.sys.weather.as_ref().map_or(0, |w| w.hours.len()),
             util::window_title(util::foreground()),
         );
+        s += &format!("package={:?} login={} config={}\n", store::family(), util::autostart(), config::path().display());
         // While something moved: frames, time between them and time spent on each, in ms.
         let pace = std::mem::take(&mut self.pace);
         if !pace.is_empty() {
@@ -960,6 +962,8 @@ impl App {
                     self.env.vol = self.audio.get();
                 }
             }
+            // Out of reach for a packaged app: show the Windows page instead.
+            Action::ToggleDark if store::packaged() => util::shell_open("ms-settings:colors", "", None),
             Action::ToggleDark => {
                 let dark = !self.env.dark;
                 util::set_dark(dark);
@@ -1105,7 +1109,7 @@ impl App {
                     m.item(ID_LP_UNHIDE, &format!("Show {} Hidden App{}", c.hidden.len(), if c.hidden.len() == 1 { "" } else { "s" }), false);
                 }
                 m.sep();
-                m.item(ID_LP_SETTINGS, "Launchpad Settings…", false);
+                m.item(ID_LP_SETTINGS, "Apps Settings…", false);
             }
         }
         // Menus opened in the lower half of the screen grow upwards.
@@ -1529,7 +1533,7 @@ fn app_menu(m: &mut Menu, i: usize) {
             m.item(ID_TILE_LEFT, "Tile Window to Left of Screen\tWin+Left", false);
             m.item(ID_TILE_RIGHT, "Tile Window to Right of Screen\tWin+Right", false);
             m.sep();
-            m.item(ID_TASK_VIEW, "Mission Control (Task View)\tWin+Tab", false);
+            m.item(ID_TASK_VIEW, "Task View\tWin+Tab", false);
             m.item(ID_SHOW_DESKTOP, "Show Desktop\tWin+D", false);
         }
         _ => {
@@ -1699,6 +1703,13 @@ fn main() {
     if args.iter().any(|a| a == "--restore-taskbar") {
         taskbar::force_restore();
         return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--login") {
+        util::set_autostart(args.get(i + 1).is_some_and(|a| a == "on"));
+        return;
+    }
+    if let Some(f) = args.iter().position(|a| a == "--state").and_then(|i| args.get(i + 1)) {
+        std::env::set_var("MACWIN_STATE", f);
     }
     // Commands for the running instance.
     let remote = [("--quit", WM_CLOSE, 0), ("--launchpad", REMOTE, ID_LAUNCHPAD), ("--search", REMOTE, ID_SEARCH)];

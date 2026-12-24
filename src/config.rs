@@ -407,6 +407,10 @@ pub struct AppEntry {
 }
 
 pub fn dir() -> PathBuf {
+    crate::store::data_dir().unwrap_or_else(plain_dir)
+}
+
+fn plain_dir() -> PathBuf {
     let base = std::env::var("APPDATA").unwrap_or_else(|_| ".".into());
     Path::new(&base).join("MacWin")
 }
@@ -416,6 +420,10 @@ pub fn path() -> PathBuf {
 }
 
 pub fn expand_env(s: &str) -> String {
+    // Our own folder is elsewhere when installed from the Store.
+    if let Some(rest) = s.strip_prefix(r"%APPDATA%\MacWin\") {
+        return dir().join(rest).to_string_lossy().into_owned();
+    }
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find('%') {
@@ -537,6 +545,10 @@ fn parse(text: &str) -> Result<(Config, bool), toml::de::Error> {
 pub fn load() -> Config {
     let _ = std::fs::create_dir_all(expand_env(&DockCfg::default().icons_dir));
     let p = path();
+    if !p.exists() && crate::store::packaged() {
+        // Take over the settings of a macwin.exe used before.
+        let _ = std::fs::copy(plain_dir().join("config.toml"), &p);
+    }
     if let Ok(text) = std::fs::read_to_string(&p) {
         match parse(&text) {
             Ok((c, upgraded)) => {

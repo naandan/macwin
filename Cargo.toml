@@ -1,8 +1,8 @@
 [package]
 name = "macwin"
-version = "0.3.1"
+version = "1.0.0"
 edition = "2021"
-description = "macOS-style Dock, notch, Launchpad and Control Center for Windows"
+description = "Dock, menu bar, notch, app grid and quick controls for Windows"
 authors = ["naandan"]
 license = "MIT"
 repository = "https://github.com/naandan/macwin"
