@@ -3,6 +3,7 @@
 mod appicons;
 mod apps;
 mod audio;
+mod bright;
 mod browser;
 mod config;
 mod control;
@@ -18,7 +19,9 @@ mod locpicker;
 mod menu;
 mod menubar;
 mod notify;
+mod osd;
 mod pager;
+mod panel;
 mod places;
 mod prayer;
 mod preview;
@@ -30,6 +33,7 @@ mod symbols;
 mod sys;
 mod taskbar;
 mod textfield;
+mod tray;
 mod util;
 mod widgets;
 mod win;
@@ -77,6 +81,10 @@ pub enum Action {
     Quit,
     Sys(Cmd),
     SetVolume(f32),
+    /// Display, 0..1.
+    SetBrightness(usize, f32),
+    /// Panel under a menu bar icon, whose middle is at this physical x.
+    TogglePanel(panel::Kind, i32),
     ToggleMute,
     ToggleDark,
     Lock,
@@ -121,6 +129,13 @@ pub struct Env {
     pub dark: bool,
     pub sys: SysState,
     pub vol: Option<(f32, bool)>,
+    /// Speakers or headphones in use.
+    pub sound_name: String,
+    /// Screens that can be dimmed.
+    pub displays: Vec<bright::Display>,
+    /// Open menu bar panel, and whether there are background apps to list.
+    pub panel: Option<panel::Kind>,
+    pub background: bool,
     pub battery: Option<Battery>,
     pub clock: Clock,
     pub cursor: (i32, i32),
@@ -164,6 +179,9 @@ struct App {
     sys: Arc<Mutex<SysState>>,
     tx: Sender<Cmd>,
     audio: audio::Audio,
+    bright: bright::Bright,
+    osd: osd::Osd,
+    panel: Option<panel::Panel>,
     cpu: util::CpuMeter,
     last_frame: Instant,
     last_vol_poll: Instant,
@@ -213,6 +231,10 @@ impl App {
             dark: effective_dark(&cfg),
             sys: SysState::default(),
             vol: None,
+            sound_name: String::new(),
+            displays: Vec::new(),
+            panel: None,
+            background: false,
             battery: util::battery(),
             clock: util::clock(),
             cursor: (0, 0),
@@ -234,6 +256,7 @@ impl App {
         let dock = dock::Dock::new(cfg.clone(), &mut env);
         let cc = control::Control::new(&env);
         let notify = notify::Notifications::new(&env);
+        let osd = osd::Osd::new(&env);
         let mut app = App {
             cfg,
             pace: Vec::new(),
@@ -250,6 +273,9 @@ impl App {
             sys,
             tx,
             audio: audio::Audio::new(),
+            bright: bright::Bright::spawn(),
+            osd,
+            panel: None,
             cpu: util::CpuMeter::default(),
             last_frame: Instant::now(),
             last_vol_poll: Instant::now(),
@@ -286,6 +312,8 @@ impl App {
     fn rebuild(&mut self) {
         self.popup = None;
         self.preview = None;
+        self.panel = None;
+        tray::enable(self.cfg.menubar.enabled && self.cfg.menubar.show_background);
         self.widgets.clear();
         self.island = None;
         self.menubar = None;
@@ -309,6 +337,7 @@ impl App {
             self.island = Some(island::Island::new(&self.env));
         }
         self.cc.relayout(&self.env);
+        self.osd.relayout(&self.env);
         self.notify.relayout(&self.env);
         for (i, w) in self.cfg.widgets.iter().enumerate() {
             self.widgets.push(widgets::Widget::new(&self.env, i, w));
@@ -352,7 +381,10 @@ impl App {
     }
 
     /// Switch to a new configuration, touching only what changed.
-    fn apply(&mut self, new: Config, save: bool) {
+    fn apply(&mut self, mut new: Config, save: bool) {
+        if new.widget_grid && !self.cfg.widget_grid {
+            config::tidy_widgets(&mut new, widgets::area(&self.env));
+        }
         let old = std::mem::replace(&mut self.cfg, new);
         if save {
             config::save(&self.cfg);
@@ -383,6 +415,7 @@ impl App {
             self.sys.lock().unwrap().weather = None;
             let _ = self.tx.send(Cmd::SetLocation(n.location.latitude, n.location.longitude));
         }
+        tray::enable(n.menubar.enabled && n.menubar.show_background);
         set_style(&self.cfg.appearance);
         self.env.dark = effective_dark(&self.cfg);
         self.env.cfg = self.cfg.clone();
@@ -444,6 +477,8 @@ impl App {
         v.extend(self.spotlight.iter().map(|d| d.surf.hwnd));
         v.extend(self.picker.iter().map(|d| d.surf.hwnd));
         v.extend(self.preview.iter().map(|d| d.surf.hwnd));
+        v.extend(self.panel.iter().map(|d| d.surf.hwnd));
+        v.push(self.osd.surf.hwnd);
         if let Some(i) = &self.island {
             v.push(i.surf.hwnd);
         }
@@ -484,6 +519,8 @@ impl App {
 
         self.env.sys = self.sys.lock().unwrap().clone();
         self.env.cc_open = self.cc.is_open();
+        self.env.panel = self.panel.as_ref().filter(|p| !p.is_closing()).map(|p| p.kind);
+        self.env.displays = self.bright.get();
         self.env.clock = util::clock();
         let mut p = POINT::default();
         unsafe {
@@ -497,15 +534,14 @@ impl App {
             self.env.fg_rect = util::foreground_rect(&own);
         }
 
-        if now - self.last_vol_poll > Duration::from_millis(120) {
+        // The keys count even when the volume can't go any further.
+        let key = [VK_VOLUME_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE].iter().fold(false, |a, k| a | (unsafe { GetAsyncKeyState(k.0 as i32) } != 0));
+        if key || now - self.last_vol_poll > Duration::from_millis(120) {
             self.last_vol_poll = now;
             let v = self.audio.get();
             if let (Some(old), Some(new)) = (self.env.vol, v) {
-                let changed = (old.0 - new.0).abs() > 0.004 || old.1 != new.1;
-                if changed && !self.cc.is_open() && self.cfg.notch.volume_hud {
-                    if let Some(i) = &mut self.island {
-                        i.volume_hud(new.0, new.1);
-                    }
+                if key || (old.0 - new.0).abs() > 0.004 || old.1 != new.1 {
+                    self.show_volume(new);
                 }
             }
             self.env.vol = v;
@@ -519,6 +555,10 @@ impl App {
                 self.env.bd_gen += 1;
             }
             self.env.battery = util::battery();
+            self.env.background = !tray::items().is_empty();
+            if self.env.panel == Some(panel::Kind::Sound) {
+                self.env.sound_name = self.audio.name();
+            }
             self.env.fullscreen = util::foreground_fullscreen(&self.own_hwnds());
             let (ram, used, total) = util::memory();
             self.env.stats = (self.cpu.sample(), ram, used, total);
@@ -545,6 +585,14 @@ impl App {
             let on_bar = self.menubar.as_ref().is_some_and(|m| m.surf.contains_screen(c));
             if !self.cc.contains_screen(c) && !self.dock.cc_button_contains(c) && !on_bar {
                 self.cc.set_open(false);
+                self.give_back(self.cc.surf.hwnd);
+            }
+        }
+        if down && !self.lbtn_was_down {
+            let c = self.env.cursor;
+            let on_bar = self.menubar.as_ref().is_some_and(|m| m.surf.contains_screen(c));
+            if let Some(p) = self.panel.as_mut().filter(|p| !on_bar && !p.contains_screen(c)) {
+                p.close();
             }
         }
         if down && !self.lbtn_was_down && self.notify.is_open() {
@@ -577,6 +625,10 @@ impl App {
             i.tick(&mut self.env, dt);
         }
         self.cc.tick(&mut self.env, dt);
+        self.osd.tick(&self.env, dt);
+        if self.panel.as_mut().is_some_and(|p| !p.tick(&self.env, dt)) {
+            self.close_panel();
+        }
         for w in &mut self.widgets {
             w.tick(&mut self.env);
         }
@@ -604,6 +656,64 @@ impl App {
             self.picker = None;
         }
         self.run_actions();
+    }
+
+    /// In the notch if it can, otherwise in a panel of its own.
+    fn show_volume(&mut self, (v, muted): (f32, bool)) {
+        // Their sliders show it already.
+        if !self.cfg.sound.indicator || self.cc.is_open() || self.env.panel == Some(panel::Kind::Sound) {
+            return;
+        }
+        match self.island.as_mut().filter(|i| self.cfg.notch.volume_hud && i.free(&self.env)) {
+            Some(i) => i.volume_hud(v, muted),
+            None => self.osd.show(v, muted),
+        }
+    }
+
+    /// Control Center takes the keyboard while it's open, for the sliders.
+    fn toggle_cc(&mut self) {
+        let open = !self.cc.is_open();
+        if open {
+            self.leave_panels();
+            self.bright.refresh();
+            self.cc.set_open(true);
+            self.cc.tick(&mut self.env, 0.016);
+            self.cc.surf.activate();
+        } else {
+            self.cc.set_open(false);
+            self.give_back(self.cc.surf.hwnd);
+        }
+    }
+
+    fn toggle_panel(&mut self, kind: panel::Kind, cx: i32) {
+        if self.panel.as_ref().is_some_and(|p| p.kind == kind && !p.is_closing()) {
+            self.panel.as_mut().unwrap().close();
+            return;
+        }
+        self.leave_panels();
+        if kind == panel::Kind::Sound {
+            self.env.sound_name = self.audio.name();
+        }
+        let mut p = panel::Panel::new(&self.env, kind, cx);
+        p.tick(&self.env, 0.016);
+        p.surf.activate();
+        self.panel = Some(p);
+    }
+
+    fn close_panel(&mut self) {
+        if let Some(p) = self.panel.take() {
+            self.give_back(p.surf.hwnd);
+        }
+    }
+
+    /// Return the keyboard to the app that had it before one of our panels.
+    fn give_back(&self, from: HWND) {
+        let to = self.env.active_hwnd;
+        unsafe {
+            if util::foreground() == from && IsWindowVisible(to).as_bool() && !IsIconic(to).as_bool() {
+                let _ = SetForegroundWindow(to);
+            }
+        }
     }
 
     /// Window previews of the Dock item the mouse rests on.
@@ -683,6 +793,13 @@ impl App {
             };
             s += &format!("pace frames={} gap {} work {}\n", pace.len(), part(|x| x.0), part(|x| x.1));
         }
+        for d in &self.env.displays {
+            s += &format!("display name={:?} level={:.2}\n", d.name, d.level);
+        }
+        s += &format!("volume={:?} output={:?} osd={}\n", self.env.vol, self.audio.name(), self.osd.surf.is_visible());
+        s += &format!("panel={:?} cc={} active={:?}\n", self.env.panel, self.cc.is_open(), util::window_title(self.env.active_hwnd));
+        s += &tray::state();
+        s += &self.menubar.as_ref().map(|m| m.state(self.env.scr.s)).unwrap_or_default();
         s += &self.dock.state();
         s += &self.notify.state();
         if let Some(p) = &self.preview {
@@ -716,6 +833,12 @@ impl App {
             s.wheel(d);
         } else if let Some(s) = self.picker.as_mut().filter(|s| s.surf.hwnd == hwnd) {
             s.wheel(d);
+        } else if let Some(p) = self.panel.as_mut().filter(|p| p.surf.hwnd == hwnd) {
+            p.wheel(&mut self.env, d);
+            self.run_actions();
+        } else if self.cc.surf.hwnd == hwnd {
+            self.cc.wheel(&mut self.env, d);
+            self.run_actions();
         } else if self.notify.center.hwnd == hwnd {
             self.notify.wheel(d);
         }
@@ -767,6 +890,9 @@ impl App {
 
     fn leave_panels(&mut self) {
         self.cc.set_open(false);
+        if let Some(p) = &mut self.panel {
+            p.close();
+        }
         self.notify.close();
         self.popup = None;
         if let Some(l) = &mut self.launchpad {
@@ -840,6 +966,8 @@ impl App {
             self.dock.mouse(&mut self.env, msg, lx, ly);
         } else if hwnd == self.cc.surf.hwnd {
             self.cc.mouse(&mut self.env, msg, lx, ly);
+        } else if let Some(p) = self.panel.as_mut().filter(|p| p.surf.hwnd == hwnd) {
+            p.mouse(&mut self.env, msg, lx, ly);
         } else if let Some(m) = self.menubar.as_mut().filter(|m| m.surf.hwnd == hwnd) {
             m.mouse(&mut self.env, msg, lx, ly);
         } else if let Some(i) = self.island.as_mut().filter(|i| i.surf.hwnd == hwnd) {
@@ -855,7 +983,7 @@ impl App {
             d.key(&mut self.env, k);
         } else if let Some(d) = self.settings.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             if self.popup.is_none() {
-                d.key(k);
+                d.key(&mut self.env, k);
             }
         } else if let Some(d) = self.launchpad.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             if self.popup.is_some() {
@@ -867,6 +995,13 @@ impl App {
             d.key(&mut self.env, k);
         } else if let Some(d) = self.picker.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.key(&mut self.env, k);
+        } else if let Some(p) = self.panel.as_mut().filter(|p| p.surf.hwnd == hwnd) {
+            p.key(&mut self.env, k);
+        } else if hwnd == self.cc.surf.hwnd {
+            self.cc.key(&mut self.env, k);
+            if !self.cc.is_open() {
+                self.give_back(hwnd);
+            }
         }
         self.run_actions();
     }
@@ -900,7 +1035,7 @@ impl App {
 
     fn hotkey(&mut self, id: i32) {
         match id {
-            HK_CC => self.cc.toggle(),
+            HK_CC => self.toggle_cc(),
             HK_QUIT => unsafe { PostQuitMessage(0) },
             HK_DOCK => self.dock.toggle_hidden(),
             HK_SEARCH => self.toggle_search(),
@@ -913,6 +1048,7 @@ impl App {
         self.preview = None;
         self.launchpad = None;
         self.spotlight = None;
+        self.panel = None;
         self.compute_layout();
         self.refresh_look();
         self.dock.relayout(&self.env);
@@ -923,6 +1059,7 @@ impl App {
             i.relayout(&self.env);
         }
         self.cc.relayout(&self.env);
+        self.osd.relayout(&self.env);
         self.notify.relayout(&self.env);
         self.update_appbars();
     }
@@ -945,7 +1082,9 @@ impl App {
 
     fn run(&mut self, a: Action) {
         match a {
-            Action::ToggleCC => self.cc.toggle(),
+            Action::ToggleCC => self.toggle_cc(),
+            Action::TogglePanel(k, x) => self.toggle_panel(k, x),
+            Action::SetBrightness(i, v) => self.bright.set(i, v),
             Action::HideCC => self.cc.set_open(false),
             Action::ClosePopup => self.close_popup(),
             Action::Quit => unsafe { PostQuitMessage(0) },
@@ -997,7 +1136,12 @@ impl App {
                 }
                 self.menu(kind, p.x, p.y, true);
             }
-            Action::PopupMenu(kind, x, y) => self.menu(kind, x, y, false),
+            Action::PopupMenu(kind, x, y) => {
+                if let Some(p) = &mut self.panel {
+                    p.close();
+                }
+                self.menu(kind, x, y, false);
+            }
             Action::Config(c, save) => self.apply(*c, save),
             Action::Command(id) => self.exec(id, MenuKind::System),
             Action::Power(kind, reopen) => match kind {
@@ -1028,6 +1172,9 @@ impl App {
             Action::ToggleNotifications => {
                 if self.cfg.notifications.enabled {
                     self.cc.set_open(false);
+                    if let Some(p) = &mut self.panel {
+                        p.close();
+                    }
                     self.notify.toggle();
                 } else {
                     util::send_keys(&[VK_LWIN], VK_N);
@@ -1348,6 +1495,10 @@ impl App {
                     util::shell_open(&exe, &format!("--profile-directory=\"{}\"", p.dir), None);
                 }
             }
+            ID_TIDY => {
+                let area = widgets::area(&self.env);
+                self.edit(|c| config::tidy_widgets(c, area));
+            }
             ID_RESET_WIDGETS => self.edit(|c| {
                 let defaults = config::default_widgets();
                 c.widget_size = config::WIDGET_SIZE;
@@ -1358,7 +1509,8 @@ impl App {
                 }
             }),
             c if (ID_WIDGET_KIND..ID_WIDGET_KIND + WIDGET_KINDS.len()).contains(&c) => {
-                self.edit(|cfg| settings::toggle_widget(cfg, WIDGET_KINDS[c - ID_WIDGET_KIND].0));
+                let area = widgets::area(&self.env);
+                self.edit(|cfg| settings::toggle_widget(cfg, WIDGET_KINDS[c - ID_WIDGET_KIND].0, area));
             }
             _ => {}
         }
@@ -1434,6 +1586,7 @@ const ID_OPEN_ICONS: usize = 214;
 const ID_WIDGET_KIND: usize = 300;
 const ID_FAHRENHEIT: usize = 390;
 const ID_RESET_WIDGETS: usize = 391;
+pub const ID_TIDY: usize = 392;
 const ID_WIDGET_REMOVE: usize = 501;
 const ID_LOCATION: usize = 510;
 pub const ID_LAUNCHPAD: usize = 511;
@@ -1689,7 +1842,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| a.relayout()),
+        WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| {
+            a.relayout();
+            if msg == WM_DISPLAYCHANGE {
+                a.bright.refresh();
+            }
+        }),
         // Theme switched in Windows Settings: react at once instead of at the next poll.
         WM_SETTINGCHANGE if wp.0 == 0 => with_app(|a| a.last_slow = Instant::now() - Duration::from_secs(5)),
         WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => with_app(|a| a.relayout()),

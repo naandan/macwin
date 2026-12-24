@@ -31,6 +31,7 @@ pub enum Sym {
     Check,
     ChevronRight,
     ChevronUpDown,
+    ChevronDown,
     Location,
     Power,
     Restart,
@@ -276,6 +277,7 @@ impl Canvas {
             Sym::Check => p.s("M4.8 12.8 L9.8 18 L19.2 6", 2.7),
             Sym::ChevronRight => p.s("M9 5.6 L15.6 12 L9 18.4", 2.6),
             Sym::ChevronUpDown => p.s("M7.6 9 L12 4.4 L16.4 9 M7.6 15 L12 19.6 L16.4 15", 2.3),
+            Sym::ChevronDown => p.s("M5.4 8.8 L12 15.4 L18.6 8.8", 2.6),
             Sym::Location => p.f("M21 3 L13.4 21 L11.4 12.6 L3 10.6 Z"),
             Sym::Power => {
                 p.arc(12.0, 13.0, 7.8, 0.62, TAU - 0.62, 2.2);

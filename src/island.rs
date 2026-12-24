@@ -235,6 +235,11 @@ impl Island {
         self.expanded = false;
     }
 
+    /// Can a change be shown here, or is the notch away or busy?
+    pub fn free(&self, env: &Env) -> bool {
+        !env.fullscreen && !self.expanded && self.hello.is_none()
+    }
+
     pub fn volume_hud(&mut self, v: f32, muted: bool) {
         self.volume = (v, muted);
         self.activity_until = Some((Mode::Volume, Instant::now() + Duration::from_millis(1600)));

@@ -17,9 +17,7 @@ static ORIGINAL_STATE: AtomicIsize = AtomicIsize::new(-1);
 fn trays() -> Vec<HWND> {
     let mut v = Vec::new();
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            v.push(h);
-        }
+        v.extend(crate::tray::taskbar());
         let mut after = HWND::default();
         while let Ok(h) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), None) {
             if h.0.is_null() {
@@ -34,7 +32,7 @@ fn trays() -> Vec<HWND> {
 
 fn set_state(state: isize) {
     unsafe {
-        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return };
+        let Some(tray) = crate::tray::taskbar() else { return };
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: tray,
@@ -100,7 +98,7 @@ pub fn is_hidden() -> bool {
 /// Taskbar top edge (physical) if it's visible at the bottom of the primary monitor.
 pub fn visible_bottom_taskbar_top(mon_bottom: i32) -> Option<i32> {
     unsafe {
-        let tray = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let tray = crate::tray::taskbar()?;
         if !IsWindowVisible(tray).as_bool() || is_hidden() {
             return None;
         }

@@ -74,10 +74,13 @@ pub fn run(dir: &str, scale: f32) {
             media: None,
             wifi: Some(true),
             bluetooth: Some(true),
-            brightness: Some(0.7),
             locate: Default::default(),
         },
         vol: Some((0.55, false)),
+        sound_name: "Speakers (High Definition Audio)".into(),
+        displays: vec![bright::Display { name: "Built-in Display".into(), level: 0.7 }],
+        panel: None,
+        background: true,
         battery: Some(Battery { percent: 82, charging: false }),
         clock: Clock { h: 10, m: 9, wday: 5, day: 16, month: 1, year: 2026, sec: 32 },
         cursor: (-9999, -9999),
@@ -137,6 +140,19 @@ pub fn run(dir: &str, scale: f32) {
         let (x, y) = (dock.surf.x, dock.surf.y);
         stamp(&mut d, dock.snapshot(&env, Some(4)), x, y);
         save(&d, &format!("desktop_{tag}"));
+
+        // Two screens, picked with the keyboard.
+        env.displays.push(bright::Display { name: "DELL U2723QE".into(), level: 0.45 });
+        cc.set_open(true);
+        cc.snapshot(&env);
+        for k in [VK_DOWN, VK_DOWN] {
+            cc.key(&mut env, k);
+        }
+        cc.relayout(&env);
+        save(cc.snapshot(&env), &format!("control_two_{tag}"));
+        cc.set_open(false);
+        env.displays.pop();
+        cc.relayout(&env);
 
         // Desktop 2: open menu, shutdown alert, greeting in the notch.
         let mut d = base.pm.clone();
@@ -250,6 +266,18 @@ pub fn run(dir: &str, scale: f32) {
         stamp(&mut d, &p.surf.cv.pm, p.surf.x, p.surf.y);
         save(&d, &format!("preview_{tag}"));
 
+        // Menu bar panels and the volume indicator.
+        for (kind, name) in [(panel::Kind::Sound, "sound"), (panel::Kind::Tray, "background")] {
+            let mut d = desk(&mut dock, &mut mb);
+            let mut p = panel::Panel::new(&env, kind, ((W - if kind == panel::Kind::Sound { 268.0 } else { 370.0 }) * s) as i32);
+            let pm = p.snapshot(&env, sample_background()).clone();
+            stamp(&mut d, &pm, p.surf.x, p.surf.y);
+            let mut o = osd::Osd::new(&env);
+            let (x, y) = (o.surf.x, o.surf.y);
+            stamp(&mut d, o.snapshot(&env, 0.55), x, y);
+            save(&d, &format!("panel_{name}_{tag}"));
+        }
+
         let mut lp = launchpad::Launchpad::new(&env);
         save(lp.snapshot(), &format!("launchpad_{tag}"));
         save(locpicker::Picker::new(&env).snapshot(&env, "coblong"), &format!("location_{tag}"));
@@ -289,6 +317,12 @@ fn sample_apps() -> apps::Apps {
         own.iter().map(|(n, p)| app(n, appicons::for_process(p))).chain(others.split(',').map(|n| app(n, Some(appicons::letter(n))))).collect(),
     );
     a
+}
+
+fn sample_background() -> Vec<tray::Item> {
+    [("Cloud Sync", "Everything is up to date"), ("Chat", "2 unread messages"), ("Password Manager", ""), ("Graphics Control Panel", "Graphics Control Panel"), ("Backup", "Last backup: today, 08:12 · 41 GB")]
+        .map(|(n, t)| tray::demo(n, t, Some(appicons::letter(n))))
+        .to_vec()
 }
 
 fn sample_notes() -> Vec<notify::Note> {

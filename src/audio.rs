@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 
 pub struct Audio {
     ep: Option<IAudioEndpointVolume>,
@@ -30,6 +31,18 @@ impl Audio {
             };
         }
         self.ep.as_ref()
+    }
+
+    /// Name of the speakers or headphones in use.
+    pub fn name(&self) -> String {
+        unsafe {
+            (|| -> windows::core::Result<String> {
+                let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                Ok(dev.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string())
+            })()
+            .unwrap_or_default()
+        }
     }
 
     /// (volume 0..1, muted)

@@ -455,8 +455,14 @@ pub fn window_icon(hwnd: HWND) -> Option<Pixmap> {
         if r == 0 {
             return None;
         }
+        icon_pixmap(HICON(r as *mut c_void))
+    }
+}
+
+pub fn icon_pixmap(h: HICON) -> Option<Pixmap> {
+    unsafe {
         let mut info = ICONINFO::default();
-        GetIconInfo(HICON(r as *mut c_void), &mut info).ok()?;
+        GetIconInfo(h, &mut info).ok()?;
         let pm = if info.hbmColor.is_invalid() { None } else { hbitmap_to_pixmap(info.hbmColor) };
         let _ = DeleteObject(info.hbmColor);
         let _ = DeleteObject(info.hbmMask);

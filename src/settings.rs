@@ -1,6 +1,6 @@
 //! MacWin Settings: a System Settings-style window. Every change applies live.
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::{self, Config, WidgetCfg, WIDGET_KINDS, WIDGET_MAX, WIDGET_MIN, WIDGET_SIZE};
@@ -86,6 +86,9 @@ enum Flag {
     BarWifi,
     BarVolume,
     BarSearch,
+    BarBackground,
+    SoundIndicator,
+    WidgetGrid,
     CcDisplay,
     CcSound,
     CcMedia,
@@ -195,6 +198,9 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::BarWifi => &mut c.menubar.show_wifi,
         Flag::BarVolume => &mut c.menubar.show_volume,
         Flag::BarSearch => &mut c.menubar.show_search,
+        Flag::BarBackground => &mut c.menubar.show_background,
+        Flag::SoundIndicator => &mut c.sound.indicator,
+        Flag::WidgetGrid => &mut c.widget_grid,
         Flag::CcDisplay => &mut c.control_center.show_display,
         Flag::CcSound => &mut c.control_center.show_sound,
         Flag::CcMedia => &mut c.control_center.show_media,
@@ -335,6 +341,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Wi-Fi", "", Toggle(Flag::BarWifi)),
                     RowDef("Sound", "", Toggle(Flag::BarVolume)),
                     RowDef("Search", "", Toggle(Flag::BarSearch)),
+                    RowDef("Background apps", "The arrow with icons of running background apps", Toggle(Flag::BarBackground)),
                     RowDef("Battery percentage", "", Toggle(Flag::BarBattery)),
                 ],
             ),
@@ -358,12 +365,13 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
             (
                 "Modules",
                 vec![
-                    RowDef("Display brightness", "", Toggle(Flag::CcDisplay)),
-                    RowDef("Sound", "", Toggle(Flag::CcSound)),
+                    RowDef("Display brightness", "Monitors need DDC/CI switched on in their own menu", Toggle(Flag::CcDisplay)),
+                    RowDef("Sound", "The speaker in the menu bar has a panel of its own", Toggle(Flag::CcSound)),
                     RowDef("Now Playing", "", Toggle(Flag::CcMedia)),
                     RowDef("Battery", "", Toggle(Flag::CcBattery)),
                 ],
             ),
+            ("Keyboard", vec![RowDef("Volume indicator", "When the volume changes, in the notch or at the bottom", Toggle(Flag::SoundIndicator))]),
         ],
         Pane::Notch => {
             let mut style = vec![
@@ -385,7 +393,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Battery", "", Toggle(Flag::NotchBattery)),
                     RowDef("Next prayer", "Takes turns with weather and battery", Toggle(Flag::NotchPrayer)),
                     RowDef("Expand on hover", "Otherwise it opens on click", Toggle(Flag::NotchHover)),
-                    RowDef("Volume changes", "", Toggle(Flag::NotchVolume)),
+                    RowDef("Volume changes", "Otherwise at the bottom of the screen", Toggle(Flag::NotchVolume)),
                     RowDef("Song changes", "", Toggle(Flag::NotchTrack)),
                     RowDef("System alerts", "Charging, low battery, Wi-Fi, Bluetooth, Caps Lock", Toggle(Flag::NotchAlerts)),
                     RowDef("Prayer alerts", "10 minutes before and when it’s time", Toggle(Flag::NotchPrayerAlerts)),
@@ -444,6 +452,8 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Size of all widgets", "Or drag a widget’s bottom-right corner", Slider(Num::WidgetSize, WIDGET_MIN, WIDGET_MAX, " px")),
                     RowDef("Blur", blur, Slider(Num::WidgetBlur, 0.0, 100.0, "%")),
                     RowDef("Opacity", clear, Slider(Num::WidgetOpacity, 0.0, 100.0, "%")),
+                    RowDef("Snap to grid", "Dropped widgets line up and never overlap", Toggle(Flag::WidgetGrid)),
+                    RowDef("Line up all widgets", "", Button("Tidy Up", ID_TIDY)),
                     RowDef("Positions and sizes", "", Button("Reset", ID_RESET_WIDGETS)),
                 ],
             ),
@@ -462,6 +472,11 @@ pub struct Settings {
     hover: Option<Hit>,
     pressed: Option<Hit>,
     drag_slider: Option<Num>,
+    /// Slider the arrow keys move, and whether to mark it.
+    focus: Option<Num>,
+    ring: bool,
+    /// Changed by a key and not saved yet.
+    unsaved: Option<std::time::Instant>,
     drag_win: Option<(i32, i32)>,
     login: bool,
     key: String,
@@ -486,6 +501,9 @@ impl Settings {
             hover: None,
             pressed: None,
             drag_slider: None,
+            focus: None,
+            ring: false,
+            unsaved: None,
             drag_win: None,
             login: util::autostart(),
             key: String::new(),
@@ -506,13 +524,18 @@ impl Settings {
         if self.closing && self.t < 0.02 {
             return false;
         }
+        // Key repeat is fast: write the file once it's over.
+        if self.unsaved.is_some_and(|t| self.closing || t.elapsed().as_millis() > 500) {
+            self.unsaved = None;
+            env.actions.push(Action::Config(Box::new(env.cfg.clone()), true));
+        }
         if self.drag_slider.is_none() && self.drag_win.is_none() {
             let (lx, ly) = self.surf.local(env.cursor);
             self.hover = self.hit(lx, ly);
         }
         let key = format!(
-            "{}{}{}{:?}{:?}{:?}{}{}",
-            self.pane, self.scroll, env.bd_gen, self.hover, self.pressed, self.drag_slider, env.dark, self.login
+            "{:?}{}{}{}{:?}{:?}{:?}{}{}",
+            self.focus.filter(|_| self.ring), self.pane, self.scroll, env.bd_gen, self.hover, self.pressed, self.drag_slider, env.dark, self.login
         );
         if key != self.key {
             self.key = key;
@@ -537,9 +560,49 @@ impl Settings {
         self.scroll = (self.scroll - delta as f32 * 0.5).clamp(0.0, self.max_scroll);
     }
 
-    pub fn key(&mut self, k: VIRTUAL_KEY) {
+    /// Left and right move the slider under the mouse (or the last one used), up, down and
+    /// Tab go to the next one.
+    pub fn key(&mut self, env: &mut Env, k: VIRTUAL_KEY) {
         if k == VK_ESCAPE {
             self.closing = true;
+            return;
+        }
+        // Each slider with its row's top edge, unscrolled.
+        let mut all = Vec::new();
+        let mut y = 0.0;
+        for (title, rows) in sections(PANES[self.pane].0, &env.cfg) {
+            y += if title.is_empty() { 14.0 } else { 38.0 };
+            for r in rows {
+                if let Ctl::Slider(n, ..) = r.2 {
+                    all.push((n, y));
+                }
+                y += ROW;
+            }
+        }
+        if all.is_empty() || !matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_TAB) {
+            return;
+        }
+        let under = match self.hover {
+            Some(Hit::Slider(n)) if !self.ring => Some(n),
+            _ => self.focus,
+        };
+        self.ring = true;
+        let at = under.and_then(|n| all.iter().position(|x| x.0 == n));
+        let len = all.len();
+        let (n, y) = all[match (k, at) {
+            (_, None) => 0,
+            (VK_UP, Some(i)) => (i + len - 1) % len,
+            (VK_DOWN | VK_TAB, Some(i)) => (i + 1) % len,
+            (_, Some(i)) => i,
+        }];
+        self.focus = Some(n);
+        self.scroll = self.scroll.clamp((y + ROW + 8.0 - (WH - HEAD)).max(0.0), (y - 8.0).max(0.0)).min(self.max_scroll);
+        if matches!(k, VK_LEFT | VK_RIGHT) {
+            let (a, b) = self.range(&env.cfg, n);
+            let step = if b - a < 5.0 { 0.05 } else { 1.0 };
+            let v = *num(&mut env.cfg.clone(), n) + if k == VK_LEFT { -step } else { step };
+            self.set(env, n, v.clamp(a, b), false);
+            self.unsaved = Some(std::time::Instant::now());
         }
     }
 
@@ -559,17 +622,20 @@ impl Settings {
         let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == Hit::Slider(n)) else { return };
         let v = ((lx - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
         let (a, b) = self.range(&env.cfg, n);
-        let v = a + (b - a) * v;
+        self.set(env, n, a + (b - a) * v, last);
+    }
+
+    fn set(&mut self, env: &mut Env, n: Num, v: f32, last: bool) {
+        let (a, b) = self.range(&env.cfg, n);
         let v = if b - a < 5.0 { (v * 20.0).round() / 20.0 } else { v.round() };
         let mut c = env.cfg.clone();
         if *num(&mut c, n) == v && !last {
             return;
         }
-        *num(&mut c, n) = v;
         if n == Num::WidgetSize {
-            for w in &mut c.widgets {
-                w.size = v;
-            }
+            config::resize_widgets(&mut c, v, crate::widgets::area(env));
+        } else {
+            *num(&mut c, n) = v;
         }
         env.actions.push(Action::Config(Box::new(c), last));
     }
@@ -582,6 +648,8 @@ impl Settings {
                 match hit {
                     Some(Hit::Slider(n)) => {
                         self.drag_slider = Some(n);
+                        self.focus = Some(n);
+                        self.ring = false;
                         self.slide(env, lx, false);
                     }
                     None if ly < M + HEAD || lx < M + SIDE => {
@@ -634,7 +702,7 @@ impl Settings {
             }
             Hit::Toggle(Flag::Widget(i)) => {
                 let kind = WIDGET_KINDS[i].0;
-                toggle_widget(&mut c, kind);
+                toggle_widget(&mut c, kind, crate::widgets::area(env));
                 env.actions.push(Action::Config(Box::new(c), true));
             }
             Hit::Toggle(f) => {
@@ -670,6 +738,7 @@ impl Settings {
         let origin = (self.surf.x, self.surf.y);
         let mut cfg = env.cfg.clone();
         let (hover, pressed) = (self.hover, self.pressed);
+        let focus = self.focus.filter(|_| self.ring);
         let mut hits = Vec::new();
         let secs = sections(PANES[self.pane].0, &cfg);
 
@@ -731,6 +800,9 @@ impl Settings {
                         let txt = if hi - lo < 5.0 { format!("{v:.2}{unit}") } else { format!("{v:.0}{unit}") };
                         b.text(right, cy + 4.3, &txt, 12.0, W::Regular, th.sub, Align::Right);
                         let sr = Rect::new(right - 52.0 - 190.0, cy - 12.0, 190.0, 24.0);
+                        if focus == Some(n) {
+                            b.rrect_stroke(sr.x - 5.0, sr.y, sr.w + 10.0, sr.h, 8.0, 2.0, accent().alpha(0.8));
+                        }
                         slider(b, sr, (v - lo) / (hi - lo), th);
                         push(sr, Hit::Slider(n));
                     }
@@ -830,11 +902,15 @@ impl Settings {
 }
 
 /// Turn a widget kind on or off.
-pub fn toggle_widget(c: &mut Config, kind: &str) {
+pub fn toggle_widget(c: &mut Config, kind: &str, area: (f32, f32)) {
     if c.widgets.iter().any(|w| w.kind == kind) {
         c.widgets.retain(|w| w.kind != kind);
     } else if let Some(d) = config::default_widgets().into_iter().find(|d| d.kind == kind) {
-        c.widgets.push(WidgetCfg { size: if c.widget_size > 0.0 { c.widget_size } else { WIDGET_SIZE }, ..d });
+        let mut w = WidgetCfg { size: if c.widget_size > 0.0 { c.widget_size } else { WIDGET_SIZE }, ..d };
+        if c.widget_grid {
+            (w.x, w.y) = config::snap_widget(&c.widgets, c.widget_size, (w.x, w.y), w.size, area);
+        }
+        c.widgets.push(w);
     }
 }
 
@@ -869,9 +945,9 @@ mod tests {
     fn widget_toggle_round_trips() {
         let mut c = Config { widgets: config::default_widgets(), ..Default::default() };
         let n = c.widgets.len();
-        toggle_widget(&mut c, "prayer");
+        toggle_widget(&mut c, "prayer", (1440.0, 800.0));
         assert_eq!(c.widgets.len(), n - 1);
-        toggle_widget(&mut c, "prayer");
+        toggle_widget(&mut c, "prayer", (1440.0, 800.0));
         assert_eq!(c.widgets.len(), n);
     }
 }

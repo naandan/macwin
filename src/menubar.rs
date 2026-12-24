@@ -7,6 +7,7 @@ use crate::gfx::*;
 use crate::glass;
 use crate::symbols::Sym;
 use crate::win::Surface;
+use crate::panel::Kind;
 use crate::{Action, Env, MenuKind};
 
 pub const APP_MENUS: [&str; 5] = ["File", "Edit", "View", "Window", "Help"];
@@ -19,6 +20,7 @@ enum Hit {
     Battery,
     Wifi,
     Volume,
+    Background,
     Search,
     Cc,
     Clock,
@@ -85,7 +87,7 @@ impl MenuBar {
         };
         let c = &env.clock;
         let key = format!(
-            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}",
+            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}",
             env.bd_gen,
             env.active_name,
             c.hm(),
@@ -95,7 +97,7 @@ impl MenuBar {
             env.vol.map(|v| ((v.0 * 20.0) as i32, v.1)),
             env.sys.wifi,
             (self.open, self.hover, self.pressed),
-            env.cc_open,
+            (env.cc_open, env.panel, env.background),
             c.day,
             self.w
         );
@@ -136,7 +138,8 @@ impl MenuBar {
         let base = cy + 4.7;
         let item = |cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, x: f32, wd: f32, h: Hit| {
             let r = Rect::new(x, 2.5, wd, bar_h - 5.0);
-            if open == Some(h) || pressed == Some(h) {
+            let panel = matches!((h, env.panel), (Hit::Volume, Some(Kind::Sound)) | (Hit::Background, Some(Kind::Tray)));
+            if open == Some(h) || pressed == Some(h) || panel {
                 cv.rrect(r.x, r.y, r.w, r.h, 5.0, hl);
             } else if hover == Some(h) {
                 cv.rrect(r.x, r.y, r.w, r.h, 5.0, hl.alpha(0.5));
@@ -222,7 +225,18 @@ impl MenuBar {
             battery(cv, rx + 8.0 + tw, cy - 5.5, b.percent, b.charging, fg);
         }
 
+        if env.background && mb.show_background {
+            rx -= 28.0;
+            item(cv, &mut hits, rx, 26.0, Hit::Background);
+            cv.sym(rx + 13.0, cy + 0.5, Sym::ChevronDown, 13.0, fg);
+        }
+
         self.hits = hits;
+    }
+
+    /// Middle of every item, for `state`.
+    pub fn state(&self, s: f32) -> String {
+        self.hits.iter().map(|(r, h)| format!("menubar {h:?} x={}\n", self.surf.x + ((r.x + r.w / 2.0) * s) as i32)).collect()
     }
 
     fn hit_at(&self, lx: f32, ly: f32) -> Option<Hit> {
@@ -263,7 +277,12 @@ impl MenuBar {
             WM_LBUTTONUP => {
                 if hit.is_some() && hit == self.pressed {
                     match hit.unwrap() {
-                        Hit::Cc | Hit::Wifi | Hit::Volume => env.actions.push(Action::ToggleCC),
+                        Hit::Cc | Hit::Wifi => env.actions.push(Action::ToggleCC),
+                        h @ (Hit::Volume | Hit::Background) => {
+                            let r = self.hits.iter().find(|(_, x)| *x == h).map(|(r, _)| *r).unwrap();
+                            let cx = self.surf.x + ((r.x + r.w / 2.0) * env.scr.s) as i32;
+                            env.actions.push(Action::TogglePanel(if h == Hit::Volume { Kind::Sound } else { Kind::Tray }, cx));
+                        }
                         Hit::Battery => env.actions.push(Action::Open("ms-settings:batterysaver".into())),
                         Hit::Search => env.actions.push(Action::ToggleSearch),
                         Hit::Clock => env.actions.push(Action::ToggleNotifications),

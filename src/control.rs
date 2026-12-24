@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_K, VK_LWIN};
+use std::collections::HashMap;
+
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::*;
@@ -26,7 +28,8 @@ enum Hit {
     Dark,
     Lock,
     Shot,
-    Bright,
+    /// Which display.
+    Bright(usize),
     Vol,
     Mute,
     Prev,
@@ -36,10 +39,31 @@ enum Hit {
     Settings,
 }
 
+/// How far an arrow key moves a slider.
+pub const SLIDER_STEP: f32 = 0.05;
+
+/// The thick slider of the panels.
+pub fn capsule(cv: &mut Canvas, r: Rect, v: f32, g: Sym, th: Theme) {
+    cv.rrect(r.x, r.y, r.w, r.h, r.h / 2.0, th.fill);
+    let fw = (r.h + (r.w - r.h) * v.clamp(0.0, 1.0)).min(r.w);
+    cv.rrect(r.x, r.y, fw, r.h, 12.0, WHITE);
+    cv.circle(r.x + fw - 12.0, r.y + 12.0, 11.0, WHITE);
+    cv.rrect_stroke(r.x + fw - 23.0, r.y + 1.0, 22.0, 22.0, 11.0, 1.0, BLACK.alpha(0.12));
+    cv.sym(r.x + 13.0, r.y + 12.0, g, 15.0, Rgba(110, 110, 116, 255));
+}
+
+/// Height of the display module: one slider per screen.
+fn display_h(env: &Env) -> f32 {
+    64.0 + 46.0 * env.displays.len().clamp(1, SCREENS) as f32 - 46.0
+}
+
+/// Most screens with a slider.
+const SCREENS: usize = 4;
+
 /// Panel height for the enabled modules.
 fn height(env: &Env) -> f32 {
     let c = &env.cfg.control_center;
-    let rows = [(true, 150.0), (c.show_display, 64.0), (c.show_sound, 64.0), (c.show_media, 96.0), (true, 50.0)];
+    let rows = [(true, 150.0), (c.show_display, display_h(env)), (c.show_sound, 64.0), (c.show_media, 96.0), (true, 50.0)];
     2.0 * PAD - GAP + rows.iter().filter(|r| r.0).map(|r| r.1 + GAP).sum::<f32>()
 }
 
@@ -52,15 +76,18 @@ pub struct Control {
     pressed: Option<Hit>,
     drag: Option<Hit>,
     vol_local: Option<(f32, Instant)>,
-    bright_local: Option<(f32, Instant)>,
-    bright_sent: f32,
+    /// Set here a moment ago: the screen answers later.
+    bright_local: HashMap<usize, (f32, Instant)>,
+    /// Slider the arrow keys move, and whether to mark it.
+    focus: Option<Hit>,
+    ring: bool,
     ph: f32,
 }
 
 impl Control {
     pub fn new(env: &Env) -> Control {
         let mut c = Control {
-            surf: Surface::new("MacWin Control Center", PW + 2.0 * M, 100.0, env.scr.s, false),
+            surf: Surface::window("MacWin Control Center", PW + 2.0 * M, 100.0, env.scr.s, true),
             open: false,
             t: 0.0,
             hits: Vec::new(),
@@ -68,8 +95,9 @@ impl Control {
             pressed: None,
             drag: None,
             vol_local: None,
-            bright_local: None,
-            bright_sent: -1.0,
+            bright_local: HashMap::new(),
+            focus: None,
+            ring: false,
             ph: 0.0,
         };
         c.relayout(env);
@@ -89,13 +117,9 @@ impl Control {
         self.open
     }
 
-    pub fn toggle(&mut self) {
-        let o = !self.open;
-        self.set_open(o);
-    }
-
     pub fn set_open(&mut self, o: bool) {
         self.open = o;
+        self.ring = false;
         if !o {
             self.drag = None;
             self.pressed = None;
@@ -115,6 +139,9 @@ impl Control {
         if self.t <= 0.001 {
             self.surf.set_visible(false);
             return;
+        }
+        if height(env) != self.ph {
+            self.relayout(env); // a display came or went
         }
         let (lx, ly) = self.surf.local(env.cursor);
         self.hover = self.hits.iter().find(|(r, _)| r.contains(lx, ly)).map(|(_, h)| *h);
@@ -138,13 +165,11 @@ impl Control {
         env.vol
     }
 
-    fn bright_value(&self, env: &Env) -> Option<f32> {
-        if let Some((v, t)) = self.bright_local {
-            if self.drag == Some(Hit::Bright) || t.elapsed() < Duration::from_secs(10) {
-                return Some(v);
-            }
+    fn bright_value(&self, env: &Env, i: usize) -> f32 {
+        match self.bright_local.get(&i) {
+            Some((v, t)) if self.drag == Some(Hit::Bright(i)) || t.elapsed() < Duration::from_secs(3) => *v,
+            _ => env.displays.get(i).map_or(0.0, |d| d.level),
         }
-        env.sys.brightness
     }
 
     fn paint(&mut self, env: &Env) {
@@ -153,7 +178,8 @@ impl Control {
         let ph = self.ph;
         let mods = env.cfg.control_center.clone();
         let vol = self.vol_value(env);
-        let bright = self.bright_value(env);
+        let screens: Vec<(String, f32)> = env.displays.iter().take(SCREENS).enumerate().map(|(i, d)| (d.name.clone(), self.bright_value(env, i))).collect();
+        let focus = self.focus.filter(|_| self.ring);
         let hover = self.hover;
         let pressed = self.pressed;
         let mut hits: Vec<(Rect, Hit)> = Vec::new();
@@ -241,20 +267,18 @@ impl Control {
         // ---- Row 2/3: sliders
         let slider = |cv: &mut Canvas, hits: &mut Vec<(Rect, Hit)>, y: f32, label: &str, g: Sym, v: Option<f32>, h: Hit| {
             let r = Rect::new(x0, y, cw, 64.0);
-            tile(cv, r, None);
-            cv.text(r.x + 14.0, r.y + 21.0, label, 13.0, W::Semibold, th.text, Align::Left);
+            cv.text_fit(r.x + 14.0, r.y + 21.0, label, 13.0, W::Semibold, th.text, r.w - 80.0);
             let tr = Rect::new(r.x + 12.0, r.y + 31.0, r.w - 24.0, 24.0);
-            cv.rrect(tr.x, tr.y, tr.w, tr.h, 12.0, th.fill);
             match v {
                 Some(v) => {
-                    let fw = (tr.h + (tr.w - tr.h) * v.clamp(0.0, 1.0)).min(tr.w);
-                    cv.rrect(tr.x, tr.y, fw, tr.h, 12.0, WHITE);
-                    cv.circle(tr.x + fw - 12.0, tr.y + 12.0, 11.0, WHITE);
-                    cv.rrect_stroke(tr.x + fw - 23.0, tr.y + 1.0, 22.0, 22.0, 11.0, 1.0, BLACK.alpha(0.12));
-                    cv.sym(tr.x + 13.0, tr.y + 12.0, g, 15.0, Rgba(110, 110, 116, 255));
+                    capsule(cv, tr, v, g, th);
+                    if focus == Some(h) {
+                        cv.rrect_stroke(tr.x - 2.5, tr.y - 2.5, tr.w + 5.0, tr.h + 5.0, 14.5, 2.0, accent());
+                    }
                     hits.push((tr, h));
                 }
                 None => {
+                    cv.rrect(tr.x, tr.y, tr.w, tr.h, 12.0, th.fill);
                     cv.sym(tr.x + 13.0, tr.y + 12.0, g, 15.0, th.sub);
                     cv.text(tr.x + tr.w / 2.0, tr.y + 16.5, "Not available on this display", 11.5, W::Regular, th.sub, Align::Center);
                 }
@@ -262,10 +286,21 @@ impl Control {
             r
         };
         if mods.show_display {
-            slider(cv, &mut hits, y, "Display", Sym::Sun, bright, Hit::Bright);
-            y += 64.0 + GAP;
+            let h = display_h(env);
+            tile(cv, Rect::new(x0, y, cw, h), None);
+            if screens.is_empty() {
+                slider(cv, &mut hits, y, "Display", Sym::Sun, None, Hit::Bright(0));
+            }
+            for (i, (name, v)) in screens.iter().enumerate() {
+                let ry = y + i as f32 * 46.0;
+                let label = if screens.len() == 1 { "Display" } else { name.as_str() };
+                slider(cv, &mut hits, ry, label, Sym::Sun, Some(*v), Hit::Bright(i));
+                cv.text(x0 + cw - 16.0, ry + 21.0, &format!("{}%", (v * 100.0).round()), 11.5, W::Regular, th.sub, Align::Right);
+            }
+            y += h + GAP;
         }
         if mods.show_sound {
+            tile(cv, Rect::new(x0, y, cw, 64.0), None);
             let g = vol.map_or(Sym::Mute, |v| Sym::speaker(v.0, v.1));
             let sr = slider(cv, &mut hits, y, "Sound", g, vol.map(|v| if v.1 { 0.0 } else { v.0 }), Hit::Vol);
             if let Some((v, m)) = vol {
@@ -359,20 +394,71 @@ impl Control {
     }
 
     fn apply_slider(&mut self, env: &mut Env, h: Hit, lx: f32) {
-        let Some(v) = self.slider_value(h, lx) else { return };
+        if let Some(v) = self.slider_value(h, lx) {
+            self.set(env, h, v);
+        }
+    }
+
+    fn set(&mut self, env: &mut Env, h: Hit, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        self.focus = Some(h);
         match h {
             Hit::Vol => {
                 self.vol_local = Some((v, Instant::now()));
                 env.actions.push(Action::SetVolume(v));
             }
-            Hit::Bright => {
-                self.bright_local = Some((v, Instant::now()));
-                if (v - self.bright_sent).abs() >= 0.02 || v == 0.0 || v == 1.0 {
-                    self.bright_sent = v;
-                    env.actions.push(Action::Sys(Cmd::SetBrightness(v)));
-                }
+            Hit::Bright(i) => {
+                self.bright_local.insert(i, (v, Instant::now()));
+                env.actions.push(Action::SetBrightness(i, v));
             }
             _ => {}
+        }
+    }
+
+    fn nudge(&mut self, env: &mut Env, h: Hit, d: f32) {
+        let v = match h {
+            Hit::Vol => self.vol_value(env).map(|v| if v.1 { 0.0 } else { v.0 }),
+            Hit::Bright(i) => Some(self.bright_value(env, i)),
+            _ => None,
+        };
+        if let Some(v) = v {
+            self.set(env, h, v + d);
+        }
+    }
+
+    /// Left and right move the slider under the mouse (or the last one used), up, down and
+    /// Tab go to the next one.
+    pub fn key(&mut self, env: &mut Env, k: VIRTUAL_KEY) {
+        if k == VK_ESCAPE {
+            return self.set_open(false);
+        }
+        let is_slider = |h: &Hit| matches!(h, Hit::Vol | Hit::Bright(_));
+        let all: Vec<Hit> = self.hits.iter().map(|h| h.1).filter(is_slider).collect();
+        if all.is_empty() || !matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_TAB) {
+            return;
+        }
+        let cur = self.focus.filter(|h| all.contains(h));
+        let cur = if self.ring { cur } else { self.hover.filter(is_slider).or(cur) };
+        self.ring = true;
+        let at = cur.and_then(|h| all.iter().position(|x| *x == h));
+        let n = all.len();
+        let to = match (k, at) {
+            (_, None) => 0,
+            (VK_UP, Some(i)) => (i + n - 1) % n,
+            (VK_DOWN | VK_TAB, Some(i)) => (i + 1) % n,
+            (_, Some(i)) => i,
+        };
+        self.focus = Some(all[to]);
+        match k {
+            VK_LEFT => self.nudge(env, all[to], -SLIDER_STEP),
+            VK_RIGHT => self.nudge(env, all[to], SLIDER_STEP),
+            _ => {}
+        }
+    }
+
+    pub fn wheel(&mut self, env: &mut Env, d: i32) {
+        if let Some(h) = self.hover {
+            self.nudge(env, h, d as f32 / 120.0 * 0.02);
         }
     }
 
@@ -381,7 +467,8 @@ impl Control {
         match msg {
             WM_LBUTTONDOWN => {
                 self.pressed = hit;
-                if let Some(h @ (Hit::Vol | Hit::Bright)) = hit {
+                self.ring = false;
+                if let Some(h @ (Hit::Vol | Hit::Bright(_))) = hit {
                     self.drag = Some(h);
                     unsafe {
                         SetCapture(self.surf.hwnd);
@@ -397,11 +484,6 @@ impl Control {
             WM_LBUTTONUP => {
                 if let Some(h) = self.drag.take() {
                     self.apply_slider(env, h, lx);
-                    if h == Hit::Bright {
-                        if let Some((v, _)) = self.bright_local {
-                            env.actions.push(Action::Sys(Cmd::SetBrightness(v)));
-                        }
-                    }
                     unsafe {
                         let _ = ReleaseCapture();
                     }
@@ -442,7 +524,7 @@ impl Control {
             Hit::Next => a.push(Action::Sys(Cmd::Next)),
             Hit::Battery => a.push(Action::Open("ms-settings:batterysaver".into())),
             Hit::Settings => a.push(Action::Command(crate::ID_SETTINGS)),
-            Hit::Vol | Hit::Bright => {}
+            Hit::Vol | Hit::Bright(_) => {}
         }
         if matches!(h, Hit::Battery | Hit::Settings) {
             a.push(Action::HideCC);
