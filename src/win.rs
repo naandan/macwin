@@ -1,6 +1,7 @@
 //! Per-pixel-alpha layered windows (UpdateLayeredWindow).
 //! Fully transparent pixels are click-through, so windows can be larger than their content.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::ffi::c_void;
 
 use windows::core::*;
@@ -9,6 +10,8 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::DragAcceptFiles;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+use tiny_skia::Pixmap;
 
 use crate::gfx::Canvas;
 
@@ -27,6 +30,48 @@ pub fn register_class(proc_: WNDPROC) {
         };
         RegisterClassExW(&wc);
     }
+}
+
+/// Counts frames shown, to tell whether anything is animating.
+pub static PRESENTS: AtomicU32 = AtomicU32::new(0);
+
+/// Premultiplied RGBA layers over an opaque background, written as BGRA, on several cores.
+fn compose(dst: &mut [u8], w: usize, bg: &[u8], layers: &[(&[u8], i32)]) {
+    let row = w * 4;
+    let rows = dst.len() / row;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8);
+    let band = rows.div_ceil(cores).max(1);
+    std::thread::scope(|s| {
+        for (i, part) in dst.chunks_mut(band * row).enumerate() {
+            s.spawn(move || {
+                for (j, line) in part.chunks_exact_mut(row).enumerate() {
+                    let at = (i * band + j) * row;
+                    line.copy_from_slice(&bg[at..at + row]);
+                    for (src, dx) in layers {
+                        let (a, b) = ((*dx).clamp(0, w as i32) as usize, (w as i32 + dx).clamp(0, w as i32) as usize);
+                        if a >= b {
+                            continue;
+                        }
+                        let from = at + (a as i32 - dx) as usize * 4;
+                        let src = &src[from..from + (b - a) * 4];
+                        for (d, s) in line[a * 4..b * 4].chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                            match s[3] {
+                                0 => {}
+                                255 => d.copy_from_slice(s),
+                                sa => {
+                                    let k = 255 - sa as u32;
+                                    for c in 0..4 {
+                                        d[c] = (s[c] as u32 + (d[c] as u32 * k + 127) / 255).min(255) as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    line.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+                }
+            });
+        }
+    });
 }
 
 pub struct Surface {
@@ -156,6 +201,15 @@ impl Surface {
                 d[2] = s[0];
                 d[3] = s[3];
             }
+        }
+        self.push(alpha, dy);
+    }
+
+    /// Hand the DIB to the window manager.
+    fn push(&mut self, alpha: f32, dy: i32) {
+        PRESENTS.fetch_add(1, Ordering::Relaxed);
+        let (w, h) = (self.dib_w, self.dib_h);
+        unsafe {
             let screen = GetDC(None);
             let pt_dst = POINT { x: self.x, y: self.y + dy };
             let size = SIZE { cx: w, cy: h };
@@ -180,6 +234,18 @@ impl Surface {
             ReleaseDC(None, screen);
         }
         self.set_visible(true);
+    }
+
+    /// Shows `bg` with `layers` slid sideways by whole pixels and our own canvas on top.
+    /// Much faster than redrawing for full-screen animations. All have the window's size.
+    pub fn present_layers(&mut self, bg: &Pixmap, layers: &[(&Pixmap, i32)], alpha: f32) {
+        let (w, h) = (self.cv.pm.width() as i32, self.cv.pm.height() as i32);
+        self.ensure_dib(w, h);
+        let mut all: Vec<(&[u8], i32)> = layers.iter().map(|l| (l.0.data(), l.1)).collect();
+        all.push((self.cv.pm.data(), 0));
+        let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, (w * h * 4) as usize) };
+        compose(dst, w as usize, bg.data(), &all);
+        self.push(alpha, 0);
     }
 
     pub fn set_visible(&mut self, v: bool) {
@@ -243,5 +309,26 @@ impl Drop for Surface {
             }
             let _ = DeleteDC(self.memdc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layers_slide_and_blend() {
+        let (w, h) = (4usize, 3usize);
+        let bg = [10u8, 20, 30, 255].repeat(w * h);
+        let red = [200u8, 0, 0, 255].repeat(w * h);
+        let half = [0u8, 0, 128, 128].repeat(w * h);
+        let mut out = vec![0; w * h * 4];
+        compose(&mut out, w, &bg, &[(&red, 3), (&red, -3)]);
+        let px = |o: &[u8], x: usize, y: usize| o[(y * w + x) * 4..][..4].to_vec();
+        assert_eq!(px(&out, 0, 1), [0, 0, 200, 255]);
+        assert_eq!(px(&out, 1, 2), [30, 20, 10, 255]);
+        assert_eq!(px(&out, 3, 0), [0, 0, 200, 255]);
+        compose(&mut out, w, &bg, &[(&half, 0), (&red, 9), (&red, -9)]);
+        assert_eq!(px(&out, 2, 1), [143, 10, 5, 255]);
     }
 }

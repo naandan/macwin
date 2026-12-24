@@ -334,6 +334,12 @@ pub fn tile(img: &Pixmap) -> Icon {
     let target = if full { 101.0 } else { 70.0 };
     let k = target / bw.max(bh);
     let (x, y) = (50.0 - (x0 as f32 + bw / 2.0) * k, 50.0 - (y0 as f32 + bh / 2.0) * k);
+    // The pattern repeats its outermost pixels: without an empty rim, icons that touch the
+    // edge of their bitmap would be smeared over the tile as stripes.
+    let rim = if full { 0 } else { 2u32 };
+    let mut padded = Pixmap::new(img.width() + 2 * rim, img.height() + 2 * rim).expect("icon size");
+    padded.draw_pixmap(rim as i32, rim as i32, img.as_ref(), &Default::default(), Default::default(), None);
+    let (img, iw, ih, x, y) = (&padded, iw + 2.0 * rim as f32, ih + 2.0 * rim as f32, x - rim as f32 * k, y - rim as f32 * k);
     if let Some(sq) = squircle_path(0.0, 0.0, 100.0, 100.0) {
         cv.fill_vgrad(&sq, c(0xffffff), c(0xe6e7ec));
         cv.image_path(img, &sq, x, y, iw * k, ih * k, 1.0);
@@ -370,6 +376,18 @@ mod tests {
         assert!(px(128, 128).red() > 200 && px(128, 128).green() < 80);
         assert!(px(128, 40).green() > 200);
         assert_eq!(px(0, 0).alpha(), 0);
+    }
+
+    #[test]
+    fn tile_does_not_smear_edges() {
+        // A disc that touches all four edges, like Chrome's icon.
+        let mut cv = Canvas::new(64.0, 64.0, 1.0);
+        cv.circle(32.0, 32.0, 32.0, Rgba::rgb(220, 30, 30));
+        let t = tile(&cv.pm);
+        let l = t.level(PX);
+        for (x, y) in [(128, 12), (128, 244), (12, 128), (244, 128)] {
+            assert!(l.pixel(x, y).unwrap().green() > 200, "stripe at {x},{y}");
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ function Shot($n) {
   $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$Out\$n.png"); $g.Dispose(); $bmp.Dispose()
   "=== $n"
-  Get-Content $env:MACWIN_STATE -ErrorAction SilentlyContinue | Where-Object { $n -match "02|04|08" -or $_ -match "^(preview|not)" }
+  Get-Content $env:MACWIN_STATE -ErrorAction SilentlyContinue | Where-Object { $n -match "02|04|08" -or $_ -match "^(preview|not|pace)" }
 }
 # This throwaway machine has nobody to answer the notification permission.
 $store = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\userNotificationListener"
@@ -61,6 +61,11 @@ MoveTo $cx 400
 Start-Sleep -m 2600; Shot "01_hello"
 Start-Sleep 6; Shot "02_desktop"
 MoveTo $cx 8; Start-Sleep -m 1500; Shot "03_notch"
+# Turn pages for a while and see how evenly the frames come.
+function Pace($what, $turn) {
+  foreach ($i in 1..12) { & $turn $i; Start-Sleep -m 350; if ($i % 3 -eq 0) { "$what $(Select-String '^pace' $env:MACWIN_STATE | ForEach-Object Line)" } }
+}
+Pace "notch" { param($i) [U]::mouse_event(0x800, 0, 0, $(if ($i % 6 -lt 3) { -120 } else { 120 }), 0) }
 MoveTo $cx 400; Start-Sleep 1
 Key 0x20 0x11; Start-Sleep 1
 foreach ($c in "CHR".ToCharArray()) { Key ([byte]$c); Start-Sleep -m 120 }
@@ -75,6 +80,8 @@ MoveTo $cx 400; Start-Sleep 1
 MoveTo ($b.Width - 40) 10; Click; Start-Sleep 1; Shot "07_notification_center"
 MoveTo 60 500; Click; Start-Sleep 1
 & $Exe --launchpad; Start-Sleep 3; Shot "08_launchpad"
+Pace "launchpad" { param($i) Key $(if ($i % 2) { 0x22 } else { 0x21 }) }
+Key 0x22; Start-Sleep -m 90; Shot "08_launchpad_sliding"
 Key 0x1B; Start-Sleep 1; Shot "09_after"
 Copy-Item "$env:APPDATA\MacWin\config.toml" $Out -ErrorAction SilentlyContinue
 "Alive: $(-not $mac.HasExited)"
