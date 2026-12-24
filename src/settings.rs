@@ -37,7 +37,7 @@ const PANES: [(Pane, &str, Sym, Rgba); 8] = [
     (Pane::MenuBar, "Menu Bar", Sym::MenuBar, Rgba::rgb(10, 122, 255)),
     (Pane::Control, "Control Center", Sym::Toggles, Rgba::rgb(120, 120, 128)),
     (Pane::Notch, "Notch", Sym::Notch, Rgba::rgb(20, 20, 22)),
-    (Pane::Launchpad, "Launchpad & Search", Sym::Search, Rgba::rgb(88, 86, 214)),
+    (Pane::Launchpad, "Apps & Search", Sym::Search, Rgba::rgb(88, 86, 214)),
     (Pane::Notifications, "Notifications", Sym::Bell, Rgba::rgb(255, 59, 48)),
     (Pane::Widgets, "Widgets", Sym::Widgets, Rgba::rgb(255, 149, 0)),
 ];
@@ -292,7 +292,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
             behave.extend([
                 RowDef("Window previews", "Rest the mouse on a running app", Toggle(Flag::Previews)),
                 RowDef("Separate browser profiles", "One icon per Chrome profile and web app", Toggle(Flag::Profiles)),
-                RowDef("Show Launchpad", "", Toggle(Flag::Launchpad)),
+                RowDef("Show Apps button", "", Toggle(Flag::Launchpad)),
                 RowDef("Show running apps", "", Toggle(Flag::Running)),
                 RowDef("Show Control Center", "", Toggle(Flag::CcIcon)),
                 RowDef("Show Recycle Bin", "", Toggle(Flag::Trash)),
@@ -302,7 +302,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     "Style",
                     vec![
                         RowDef("Dock style", "", Seg(Choice::DockStyle, &[("floating", "Floating"), ("attached", "Attached"), ("full", "Full Width")])),
-                        RowDef("Icon style", "", Seg(Choice::IconStyle, &[("mac", "macOS"), ("native", "Windows")])),
+                        RowDef("Icon style", "", Seg(Choice::IconStyle, &[("mac", "Rounded"), ("native", "Windows")])),
                         RowDef("Size", "", Slider(Num::IconSize, 28.0, 96.0, " px")),
                         RowDef("Magnification", "", Slider(Num::Magnification, 1.0, 2.5, "x")),
                         RowDef("Icon spacing", "", Slider(Num::Spacing, 0.0, 20.0, " px")),
@@ -368,7 +368,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
         Pane::Notch => {
             let mut style = vec![
                     RowDef("Show notch", "", Toggle(Flag::NotchOn)),
-                    RowDef("Style", "", Seg(Choice::NotchStyle, &[("notch", "Attached"), ("island", "Dynamic Island")])),
+                    RowDef("Style", "", Seg(Choice::NotchStyle, &[("notch", "Attached"), ("island", "Floating")])),
                     RowDef("Width", "", Slider(Num::NotchWidth, 140.0, 340.0, " px")),
                     RowDef("Material", "Real notches are black: it’s the camera housing", Seg(Choice::NotchMaterial, &[("black", "Black"), ("glass", "Glass")])),
             ];
@@ -402,17 +402,17 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
         }
         Pane::Launchpad => {
             let mut lp = vec![
-                RowDef("Sort by", "Or drag icons in Launchpad", Seg(Choice::Sort, &[("name", "Name"), ("used", "Most Used"), ("custom", "Custom")])),
+                RowDef("Sort by", "Or drag icons in Apps", Seg(Choice::Sort, &[("name", "Name"), ("used", "Most Used"), ("custom", "Custom")])),
                 RowDef("Hide system apps", "Uninstallers, help files, Windows tools", Toggle(Flag::HideSystem)),
                 RowDef("Icon size", "", Slider(Num::LaunchpadIcons, 48.0, 128.0, " px")),
             ];
             if !cfg.launchpad.hidden.is_empty() {
                 lp.push(RowDef("Apps you have hidden", "", Button("Show Again", ID_LP_UNHIDE)));
             }
-            lp.push(RowDef("Preview", "", Button("Open Launchpad", ID_LAUNCHPAD)));
+            lp.push(RowDef("Preview", "", Button("Open Apps", ID_LAUNCHPAD)));
             let note = if cfg.search.hotkey == "ctrl" { "Also taken by code editors for suggestions" } else { "" };
             vec![
-                ("Launchpad", lp),
+                ("Apps", lp),
                 (
                     "Search",
                     vec![

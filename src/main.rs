@@ -1109,7 +1109,7 @@ impl App {
                     m.item(ID_LP_UNHIDE, &format!("Show {} Hidden App{}", c.hidden.len(), if c.hidden.len() == 1 { "" } else { "s" }), false);
                 }
                 m.sep();
-                m.item(ID_LP_SETTINGS, "Launchpad Settings…", false);
+                m.item(ID_LP_SETTINGS, "Apps Settings…", false);
             }
         }
         // Menus opened in the lower half of the screen grow upwards.
@@ -1533,7 +1533,7 @@ fn app_menu(m: &mut Menu, i: usize) {
             m.item(ID_TILE_LEFT, "Tile Window to Left of Screen\tWin+Left", false);
             m.item(ID_TILE_RIGHT, "Tile Window to Right of Screen\tWin+Right", false);
             m.sep();
-            m.item(ID_TASK_VIEW, "Mission Control (Task View)\tWin+Tab", false);
+            m.item(ID_TASK_VIEW, "Task View\tWin+Tab", false);
             m.item(ID_SHOW_DESKTOP, "Show Desktop\tWin+D", false);
         }
         _ => {

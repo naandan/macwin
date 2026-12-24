@@ -314,7 +314,7 @@ impl Dock {
     fn build_items(&mut self) {
         let mac = self.cfg.dock.icon_style != "native";
         let separator = || Item::simple(Kind::Sep, "", appicons::letter(""), false);
-        let launchpad = || Item::simple(Kind::Launchpad, "Launchpad", appicons::launchpad(), true);
+        let launchpad = || Item::simple(Kind::Launchpad, "Apps", appicons::launchpad(), true);
         let cfg = self.cfg.clone();
         let mut items = Vec::new();
         for (i, a) in cfg.apps.iter().enumerate() {
