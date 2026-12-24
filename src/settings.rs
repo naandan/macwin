@@ -26,15 +26,19 @@ pub enum Pane {
     MenuBar,
     Control,
     Notch,
+    Launchpad,
+    Notifications,
     Widgets,
 }
 
-const PANES: [(Pane, &str, Sym, Rgba); 6] = [
+const PANES: [(Pane, &str, Sym, Rgba); 8] = [
     (Pane::General, "General", Sym::Gear, Rgba::rgb(142, 142, 147)),
     (Pane::Dock, "Dock", Sym::DockPanel, Rgba::rgb(50, 50, 56)),
     (Pane::MenuBar, "Menu Bar", Sym::MenuBar, Rgba::rgb(10, 122, 255)),
     (Pane::Control, "Control Center", Sym::Toggles, Rgba::rgb(120, 120, 128)),
     (Pane::Notch, "Notch", Sym::Notch, Rgba::rgb(20, 20, 22)),
+    (Pane::Launchpad, "Launchpad & Search", Sym::Search, Rgba::rgb(88, 86, 214)),
+    (Pane::Notifications, "Notifications", Sym::Bell, Rgba::rgb(255, 59, 48)),
     (Pane::Widgets, "Widgets", Sym::Widgets, Rgba::rgb(255, 149, 0)),
 ];
 
@@ -61,6 +65,8 @@ enum Num {
     WidgetSize,
     WidgetBlur,
     WidgetOpacity,
+    LaunchpadIcons,
+    NoteSeconds,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -92,6 +98,17 @@ enum Flag {
     NotchTrack,
     NotchHello,
     Fahrenheit,
+    Profiles,
+    Previews,
+    NotchPrayer,
+    NotchPrayerAlerts,
+    NotchAlerts,
+    HideSystem,
+    SearchFiles,
+    SearchWeb,
+    Notes,
+    NotesHideWindows,
+    NotesDnd,
     Widget(usize),
 }
 
@@ -103,6 +120,9 @@ enum Choice {
     IconStyle,
     AutoHide,
     NotchStyle,
+    NotchMaterial,
+    Sort,
+    Hotkey,
 }
 
 #[derive(Clone, Copy)]
@@ -154,6 +174,8 @@ fn num(c: &mut Config, n: Num) -> &mut f32 {
         Num::WidgetSize => &mut c.widget_size,
         Num::WidgetBlur => &mut c.glass.widgets.blur,
         Num::WidgetOpacity => &mut c.glass.widgets.opacity,
+        Num::LaunchpadIcons => &mut c.launchpad.icon_size,
+        Num::NoteSeconds => &mut c.notifications.seconds,
     }
 }
 
@@ -185,6 +207,17 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::NotchTrack => &mut c.notch.track_hud,
         Flag::NotchHello => &mut c.notch.hello,
         Flag::Fahrenheit => &mut c.weather.fahrenheit,
+        Flag::Profiles => &mut c.dock.separate_profiles,
+        Flag::Previews => &mut c.dock.previews,
+        Flag::NotchPrayer => &mut c.notch.show_prayer,
+        Flag::NotchPrayerAlerts => &mut c.notch.prayer_alerts,
+        Flag::NotchAlerts => &mut c.notch.alerts,
+        Flag::HideSystem => &mut c.launchpad.hide_system,
+        Flag::SearchFiles => &mut c.search.files,
+        Flag::SearchWeb => &mut c.search.web,
+        Flag::Notes => &mut c.notifications.enabled,
+        Flag::NotesHideWindows => &mut c.notifications.hide_windows,
+        Flag::NotesDnd => &mut c.notifications.dnd,
         Flag::Login | Flag::Widget(_) => return None,
     })
 }
@@ -197,6 +230,9 @@ fn choice(c: &mut Config, k: Choice) -> &mut String {
         Choice::IconStyle => &mut c.dock.icon_style,
         Choice::AutoHide => &mut c.dock.autohide,
         Choice::NotchStyle => &mut c.notch.style,
+        Choice::NotchMaterial => &mut c.notch.material,
+        Choice::Sort => &mut c.launchpad.sort,
+        Choice::Hotkey => &mut c.search.hotkey,
     }
 }
 
@@ -219,7 +255,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
             (
                 "Location",
                 vec![
-                    RowDef("City", "Used for weather and prayer times", City),
+                    RowDef("Place", "City or kecamatan, for weather and prayer times", City),
                     RowDef("Use Fahrenheit", "", Toggle(Flag::Fahrenheit)),
                 ],
             ),
@@ -254,6 +290,8 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                 behave.push(RowDef("Keep windows clear of the Dock", "", Toggle(Flag::Reserve)));
             }
             behave.extend([
+                RowDef("Window previews", "Rest the mouse on a running app", Toggle(Flag::Previews)),
+                RowDef("Separate browser profiles", "One icon per Chrome profile and web app", Toggle(Flag::Profiles)),
                 RowDef("Show Launchpad", "", Toggle(Flag::Launchpad)),
                 RowDef("Show running apps", "", Toggle(Flag::Running)),
                 RowDef("Show Control Center", "", Toggle(Flag::CcIcon)),
@@ -327,25 +365,30 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                 ],
             ),
         ],
-        Pane::Notch => vec![
-            (
-                "Style",
-                vec![
+        Pane::Notch => {
+            let mut style = vec![
                     RowDef("Show notch", "", Toggle(Flag::NotchOn)),
                     RowDef("Style", "", Seg(Choice::NotchStyle, &[("notch", "Attached"), ("island", "Dynamic Island")])),
                     RowDef("Width", "", Slider(Num::NotchWidth, 140.0, 340.0, " px")),
-                    RowDef("Blur", "Visible when the notch is not fully opaque", Slider(Num::NotchBlur, 0.0, 100.0, "%")),
-                    RowDef("Opacity", "", Slider(Num::NotchOpacity, 20.0, 100.0, "%")),
-                ],
-            ),
+                    RowDef("Material", "Real notches are black: it’s the camera housing", Seg(Choice::NotchMaterial, &[("black", "Black"), ("glass", "Glass")])),
+            ];
+            if cfg.notch.material == "glass" {
+                style.push(RowDef("Blur", blur, Slider(Num::NotchBlur, 0.0, 100.0, "%")));
+                style.push(RowDef("Opacity", "Never fully clear, so text stays readable", Slider(Num::NotchOpacity, 0.0, 100.0, "%")));
+            }
+            vec![
+            ("Style", style),
             (
                 "Content",
                 vec![
                     RowDef("Weather", "", Toggle(Flag::NotchWeather)),
                     RowDef("Battery", "", Toggle(Flag::NotchBattery)),
+                    RowDef("Next prayer", "Takes turns with weather and battery", Toggle(Flag::NotchPrayer)),
                     RowDef("Expand on hover", "Otherwise it opens on click", Toggle(Flag::NotchHover)),
                     RowDef("Volume changes", "", Toggle(Flag::NotchVolume)),
                     RowDef("Song changes", "", Toggle(Flag::NotchTrack)),
+                    RowDef("System alerts", "Charging, low battery, Wi-Fi, Bluetooth, Caps Lock", Toggle(Flag::NotchAlerts)),
+                    RowDef("Prayer alerts", "10 minutes before and when it’s time", Toggle(Flag::NotchPrayerAlerts)),
                 ],
             ),
             (
@@ -355,6 +398,44 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Preview", "", Button("Play Hello", ID_HELLO)),
                 ],
             ),
+            ]
+        }
+        Pane::Launchpad => {
+            let mut lp = vec![
+                RowDef("Sort by", "Or drag icons in Launchpad", Seg(Choice::Sort, &[("name", "Name"), ("used", "Most Used"), ("custom", "Custom")])),
+                RowDef("Hide system apps", "Uninstallers, help files, Windows tools", Toggle(Flag::HideSystem)),
+                RowDef("Icon size", "", Slider(Num::LaunchpadIcons, 48.0, 128.0, " px")),
+            ];
+            if !cfg.launchpad.hidden.is_empty() {
+                lp.push(RowDef("Apps you have hidden", "", Button("Show Again", ID_LP_UNHIDE)));
+            }
+            lp.push(RowDef("Preview", "", Button("Open Launchpad", ID_LAUNCHPAD)));
+            let note = if cfg.search.hotkey == "ctrl" { "Also taken by code editors for suggestions" } else { "" };
+            vec![
+                ("Launchpad", lp),
+                (
+                    "Search",
+                    vec![
+                        RowDef("Shortcut", note, Seg(Choice::Hotkey, &[("ctrl", "Ctrl+Space"), ("alt", "Alt+Space"), ("off", "Off")])),
+                        RowDef("Find files", "Desktop, Documents, Downloads, Pictures, Music, Videos", Toggle(Flag::SearchFiles)),
+                        RowDef("Offer a web search", "", Toggle(Flag::SearchWeb)),
+                        RowDef("Preview", "", Button("Open Search", ID_SEARCH)),
+                    ],
+                ),
+            ]
+        }
+        Pane::Notifications => vec![
+            (
+                "",
+                vec![
+                    RowDef("MacWin notifications", "Banners top right, history behind the clock", Toggle(Flag::Notes)),
+                    RowDef("Hide Windows’ own banners", "", Toggle(Flag::NotesHideWindows)),
+                    RowDef("Show banners for", "", Slider(Num::NoteSeconds, 2.0, 20.0, " s")),
+                    RowDef("Do Not Disturb", "Collect silently", Toggle(Flag::NotesDnd)),
+                    RowDef("Preview", "", Button("Show Banner", ID_TEST_NOTE)),
+                ],
+            ),
+            ("Permission", vec![RowDef("Notification access", "Windows has to allow it once", Button("Open Windows Settings", ID_NOTE_ACCESS))]),
         ],
         Pane::Widgets => vec![
             (
@@ -577,11 +658,7 @@ impl Settings {
                 env.actions.push(Action::Config(Box::new(c), true));
             }
             Hit::City => {
-                if let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == Hit::City) {
-                    let s = env.scr.s;
-                    let (x, y) = (self.surf.x + (r.x * s) as i32, self.surf.y + ((r.y + r.h + 3.0) * s) as i32);
-                    env.actions.push(Action::PopupMenu(MenuKind::City, x, y));
-                }
+                env.actions.push(Action::PickLocation);
             }
             Hit::Button(id) => env.actions.push(Action::Command(id)),
             Hit::Slider(_) => {}

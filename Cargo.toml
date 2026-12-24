@@ -1,6 +1,6 @@
 [package]
 name = "macwin"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "macOS-style Dock, Dynamic Island and Control Center for Windows"
 
@@ -46,6 +46,17 @@ features = [
     "Graphics_Imaging",
     "Devices_Radios",
     "Web_Http",
+    "ApplicationModel",
+    "Devices_Geolocation",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_UI_Shell_PropertiesSystem",
 ]
 
 [profile.release]

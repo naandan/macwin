@@ -1,7 +1,6 @@
 //! macOS-style menu bar: ⌘ system menu, active app name, working app menus
 //! (File/Edit/View/Window/Help send standard shortcuts), status icons and clock.
 
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::*;
@@ -266,8 +265,8 @@ impl MenuBar {
                     match hit.unwrap() {
                         Hit::Cc | Hit::Wifi | Hit::Volume => env.actions.push(Action::ToggleCC),
                         Hit::Battery => env.actions.push(Action::Open("ms-settings:batterysaver".into())),
-                        Hit::Search => env.actions.push(Action::Keys(vec![VK_LWIN], VK_S)),
-                        Hit::Clock => env.actions.push(Action::Keys(vec![VK_LWIN], VK_N)),
+                        Hit::Search => env.actions.push(Action::ToggleSearch),
+                        Hit::Clock => env.actions.push(Action::ToggleNotifications),
                         _ => {}
                     }
                 }

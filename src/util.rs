@@ -16,6 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::browser::{self, Inst};
 use crate::config::{expand_env, AppEntry};
 use crate::gfx::pixmap_from_bgra;
 
@@ -58,6 +59,59 @@ pub struct WinInfo {
     pub exe: String,
     /// Full image path of the process.
     pub path: String,
+    /// AppUserModelID of a packaged (Store) app, `<family>!<app>`.
+    pub aumid: Option<String>,
+    /// Browser profile or web app.
+    pub inst: Inst,
+    pub relaunch: Option<Relaunch>,
+}
+
+/// What an app asks the taskbar to use for one of its windows.
+#[derive(Clone, Default, PartialEq)]
+pub struct Relaunch {
+    pub aumid: String,
+    pub command: String,
+    pub name: String,
+    /// "file" or "file,index"
+    pub icon: String,
+}
+
+pub fn window_props(hwnd: HWND) -> Relaunch {
+    use windows::Win32::Storage::EnhancedStorage::*;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    unsafe {
+        let Ok(st) = SHGetPropertyStoreForWindow::<_, IPropertyStore>(hwnd) else { return Relaunch::default() };
+        let get = |k| st.GetValue(k).ok().and_then(|v| BSTR::try_from(&v).ok()).map(|b| b.to_string()).unwrap_or_default();
+        Relaunch {
+            aumid: get(&PKEY_AppUserModel_ID),
+            command: get(&PKEY_AppUserModel_RelaunchCommand),
+            name: get(&PKEY_AppUserModel_RelaunchDisplayNameResource),
+            icon: get(&PKEY_AppUserModel_RelaunchIconResource),
+        }
+    }
+}
+
+/// AppUserModelID of a packaged process.
+fn process_aumid(pid: u32) -> Option<String> {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(h, &mut len, PWSTR(buf.as_mut_ptr()));
+        let _ = CloseHandle(h);
+        (r.is_ok() && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
+    }
+}
+
+pub fn window_title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 512];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
+pub fn is_minimized(hwnd: HWND) -> bool {
+    unsafe { IsIconic(hwnd).as_bool() }
 }
 
 
@@ -81,7 +135,7 @@ pub fn class_of(hwnd: HWND) -> String {
 
 struct ChildSearch {
     parent_pid: u32,
-    found: Option<String>,
+    found: Option<(String, u32)>,
 }
 
 unsafe extern "system" fn child_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
@@ -90,7 +144,7 @@ unsafe extern "system" fn child_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if pid != cs.parent_pid {
         if let Some(p) = path_of_pid(pid) {
-            cs.found = Some(p);
+            cs.found = Some((p, pid));
             return FALSE;
         }
     }
@@ -104,6 +158,11 @@ fn file_name_lower(path: &str) -> String {
 /// (lower-case exe name, full path) of the process that really owns a top-level window
 /// (resolves UWP apps hosted by ApplicationFrameHost).
 pub fn window_process(hwnd: HWND) -> Option<(String, String)> {
+    window_owner(hwnd).map(|(e, p, _)| (e, p))
+}
+
+/// The same plus the process id.
+fn window_owner(hwnd: HWND) -> Option<(String, String, u32)> {
     unsafe {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
@@ -112,10 +171,10 @@ pub fn window_process(hwnd: HWND) -> Option<(String, String)> {
         if exe == "applicationframehost.exe" {
             let mut cs = ChildSearch { parent_pid: pid, found: None };
             let _ = EnumChildWindows(hwnd, Some(child_cb), LPARAM(&mut cs as *mut _ as isize));
-            let p = cs.found?;
-            return Some((file_name_lower(&p), p));
+            let (p, child) = cs.found?;
+            return Some((file_name_lower(&p), p, child));
         }
-        Some((exe, path))
+        Some((exe, path, pid))
     }
 }
 
@@ -150,11 +209,13 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
     if matches!(class.as_str(), "Progman" | "#32769" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
         return TRUE;
     }
-    let Some((exe, path)) = window_process(hwnd) else { return TRUE };
+    let Some((exe, path, pid)) = window_owner(hwnd) else { return TRUE };
     if exe == "explorer.exe" && class != "CabinetWClass" {
         return TRUE;
     }
-    out.push(WinInfo { hwnd, exe, path });
+    let aumid = if path.contains("\\WindowsApps\\") || path.contains("\\SystemApps\\") || exe == "systemsettings.exe" { process_aumid(pid) } else { None };
+    let (inst, relaunch) = if browser::is_browser(&exe) { browser::window_info(&exe, hwnd) } else { (Inst::Any, None) };
+    out.push(WinInfo { hwnd, exe, path, aumid, inst, relaunch });
     TRUE
 }
 
@@ -185,7 +246,7 @@ pub fn focus_app(wins: &[HWND]) {
     }
 }
 
-unsafe fn bring_front(h: HWND) {
+pub unsafe fn bring_front(h: HWND) {
     if IsIconic(h).as_bool() {
         let _ = ShowWindow(h, SW_RESTORE);
     }
@@ -345,6 +406,176 @@ unsafe fn hbitmap_to_pixmap(hbmp: HBITMAP) -> Option<Pixmap> {
     }
     let has_alpha = buf.chunks_exact(4).any(|p| p[3] != 0);
     pixmap_from_bgra(&buf, w as u32, h as u32, !has_alpha)
+}
+
+/// The icon a window shows in its title bar: last resort when the file has none.
+pub fn window_icon(hwnd: HWND) -> Option<Pixmap> {
+    unsafe {
+        let mut r = 0usize;
+        for kind in [ICON_BIG, ICON_SMALL2] {
+            SendMessageTimeoutW(hwnd, WM_GETICON, WPARAM(kind as usize), LPARAM(0), SMTO_ABORTIFHUNG, 60, Some(&mut r));
+            if r != 0 {
+                break;
+            }
+        }
+        if r == 0 {
+            r = class_icon(hwnd);
+        }
+        if r == 0 {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        GetIconInfo(HICON(r as *mut c_void), &mut info).ok()?;
+        let pm = if info.hbmColor.is_invalid() { None } else { hbitmap_to_pixmap(info.hbmColor) };
+        let _ = DeleteObject(info.hbmColor);
+        let _ = DeleteObject(info.hbmMask);
+        pm
+    }
+}
+
+unsafe fn class_icon(hwnd: HWND) -> usize {
+    #[cfg(target_pointer_width = "64")]
+    return GetClassLongPtrW(hwnd, GCLP_HICON);
+    #[cfg(not(target_pointer_width = "64"))]
+    return GetClassLongW(hwnd, GCLP_HICON) as usize;
+}
+
+unsafe fn display_name(i: &IShellItem, kind: SIGDN) -> Option<String> {
+    let p = i.GetDisplayName(kind).ok()?;
+    let s = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as *const c_void));
+    s
+}
+
+/// (name, AppUserModelID, shortcut target) of every app in the Applications folder.
+pub fn apps_folder() -> Vec<(String, String, Option<String>)> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None) else { return out };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut one = [None];
+            if items.Next(&mut one, None).is_err() {
+                break;
+            }
+            let Some(i) = one[0].take() else { break };
+            let (Some(name), Some(id)) = (display_name(&i, SIGDN_NORMALDISPLAY), display_name(&i, SIGDN_PARENTRELATIVEPARSING)) else { continue };
+            let target = i.cast::<IShellItem2>().ok().and_then(|i| {
+                let p = i.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const c_void));
+                s
+            });
+            out.push((name, id, target.filter(|t| !t.is_empty())));
+        }
+    }
+    out
+}
+
+/// Name Windows shows for an app id.
+pub fn app_name(aumid: &str) -> Option<String> {
+    unsafe {
+        let p = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+        let i: IShellItem = SHCreateItemFromParsingName(pc(&p), None).ok()?;
+        display_name(&i, SIGDN_NORMALDISPLAY)
+    }
+}
+
+/// `...\WindowsApps\Vendor.App_1.2.3.0_x64__hash\App.exe` moves with every update and often has
+/// no icon of its own: the package family (`Vendor.App_hash`) is what lasts.
+pub fn package_family(path: &str) -> Option<String> {
+    let dir = path.split_once("\\WindowsApps\\")?.1.split('\\').next()?;
+    let (name, rest) = dir.split_once('_')?;
+    let hash = rest.rsplit_once("__").map(|x| x.1).or_else(|| rest.rsplit_once('_').map(|x| x.1))?;
+    (!name.is_empty() && !hash.is_empty()).then(|| format!("{name}_{hash}"))
+}
+
+pub fn clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|h| {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let s = std::slice::from_raw_parts(p, GlobalSize(g) / 2);
+            let n = s.iter().position(|&c| c == 0).unwrap_or(s.len());
+            let t = String::from_utf16_lossy(&s[..n]);
+            let _ = GlobalUnlock(g);
+            Some(t)
+        });
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+pub fn set_clipboard_text(t: &str) {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    let v: Vec<u16> = t.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, v.len() * 2) {
+            let p = GlobalLock(g) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+                let _ = GlobalUnlock(g);
+                // The clipboard owns the memory from here.
+                let _ = SetClipboardData(13, HANDLE(g.0));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+/// Paths of a WM_DROPFILES message.
+pub fn dropped(drop: HDROP) -> Vec<String> {
+    unsafe {
+        let n = DragQueryFileW(drop, u32::MAX, None);
+        let v = (0..n)
+            .map(|i| {
+                let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let len = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                String::from_utf16_lossy(&buf[..len])
+            })
+            .collect();
+        DragFinish(drop);
+        v
+    }
+}
+
+/// Drag a file from our window to another app. Returns when the button is released.
+pub fn drag_file(hwnd: HWND, path: &str) {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK};
+    unsafe {
+        let p = HSTRING::from(path);
+        let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&p), None) else { return };
+        if let Ok(d) = i.BindToHandler::<_, IDataObject>(None, &BHID_DataObject) {
+            let _ = SHDoDragDrop(hwnd, &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        }
+    }
+}
+
+/// Arguments stored in a .lnk shortcut.
+pub fn lnk_args(path: &str) -> String {
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return String::new() };
+        let p = HSTRING::from(path);
+        let mut buf = [0u16; 1024];
+        if link.cast::<IPersistFile>().and_then(|f| f.Load(pc(&p), STGM_READ)).is_err() || link.GetArguments(&mut buf).is_err() {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(0)])
+    }
 }
 
 /// Resolve a .lnk shortcut to its target path.
@@ -725,4 +956,16 @@ pub fn utc_offset() -> f64 {
     // 2 = daylight saving time is active
     let extra = if r == 2 { t.DaylightBias } else { t.StandardBias };
     -(t.Bias + extra) as f64 / 60.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_families() {
+        let f = package_family(r"C:\Program Files\WindowsApps\5319275A.WhatsAppDesktop_2.2546.3.0_x64__cv1g1gvanyjgm\WhatsApp.exe");
+        assert_eq!(f.as_deref(), Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm"));
+        assert_eq!(package_family(r"C:\Program Files\Foo\foo.exe"), None);
+    }
 }

@@ -514,17 +514,8 @@ fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
 
 fn prayers(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
-    let c = &env.clock;
     let l = &env.cfg.location;
-    // The weather service knows the location's time zone; until it answers use
-    // the PC's, or the one implied by the longitude if the PC is clearly somewhere else.
-    let here = crate::util::utc_offset();
-    let solar = (l.longitude / 15.0).round();
-    let guess = if (here - solar).abs() <= 3.0 { here } else { solar };
-    let tz = env.sys.weather.as_ref().map_or(guess, |w| w.utc_offset);
-    let t = prayer::times(c.year as i32, c.month as i32, c.day as i32, l.latitude, l.longitude, tz);
-    let now = ((c.h * 60 + c.m) as i32 + ((tz - here) * 60.0).round() as i32).rem_euclid(1440) as u16;
-    let next = prayer::next(&t, now);
+    let (t, _, next) = prayer::today(env);
     cv.text(M + 14.0, M + 25.0, "Prayer Times", 12.5, W::Semibold, fg, Align::Left);
     cv.text_fit(M + 14.0, M + 39.0, &l.city, 10.5, W::Regular, sub, SIZE - 28.0);
     for (i, (name, time)) in prayer::NAMES.iter().zip(&t).enumerate() {
@@ -534,8 +525,7 @@ fn prayers(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
             cv.rrect(M + 8.0, y, SIZE - 16.0, 21.0, 6.5, accent());
         }
         let txt = match time {
-            Some(m) if env.cfg.menubar.use_24h => format!("{:02}:{:02}", m / 60, m % 60),
-            Some(m) => format!("{}:{:02} {}", if m / 60 % 12 == 0 { 12 } else { m / 60 % 12 }, m % 60, if *m < 720 { "AM" } else { "PM" }),
+            Some(m) => prayer::clock_text(*m, env.cfg.menubar.use_24h),
             None => "—".into(),
         };
         let col = if on { WHITE } else { fg };
