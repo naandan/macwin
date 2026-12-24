@@ -54,11 +54,12 @@ pub fn capsule(cv: &mut Canvas, r: Rect, v: f32, g: Sym, th: Theme) {
 
 /// Height of the display module: one slider per screen.
 fn display_h(env: &Env) -> f32 {
-    64.0 + 46.0 * env.displays.len().clamp(1, SCREENS) as f32 - 46.0
+    64.0 + SCREEN_H * (env.displays.len().clamp(1, SCREENS) - 1) as f32
 }
 
 /// Most screens with a slider.
 const SCREENS: usize = 4;
+const SCREEN_H: f32 = 54.0;
 
 /// Panel height for the enabled modules.
 fn height(env: &Env) -> f32 {
@@ -292,7 +293,7 @@ impl Control {
                 slider(cv, &mut hits, y, "Display", Sym::Sun, None, Hit::Bright(0));
             }
             for (i, (name, v)) in screens.iter().enumerate() {
-                let ry = y + i as f32 * 46.0;
+                let ry = y + i as f32 * SCREEN_H;
                 let label = if screens.len() == 1 { "Display" } else { name.as_str() };
                 slider(cv, &mut hits, ry, label, Sym::Sun, Some(*v), Hit::Bright(i));
                 cv.text(x0 + cw - 16.0, ry + 21.0, &format!("{}%", (v * 100.0).round()), 11.5, W::Regular, th.sub, Align::Right);
