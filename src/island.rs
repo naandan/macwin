@@ -28,7 +28,8 @@ const HELLO_DRAW: f32 = 2.4;
 const HELLO_HOLD: f32 = 1.4;
 /// Seconds each piece of live info stays in the collapsed notch.
 const TURN: f32 = 8.0;
-const GREY: Rgba = Rgba(160, 160, 166, 255);
+/// Translucent, so it stays readable on black and on glass alike.
+const GREY: Rgba = Rgba(255, 255, 255, 162);
 const SHELF_MAX: usize = 12;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -564,7 +565,7 @@ impl Island {
         }
         if env.cfg.notch.material == "glass" {
             // White text needs some shade, however clear the glass is set.
-            let op = env.glass.notch.opacity.max(0.35);
+            let op = env.glass.notch.opacity.max(0.45);
             if let Some(b) = &env.glass.notch.bd {
                 cv.backdrop_fill(&b.pm, b.rect, origin, &path, 1.04);
             }
@@ -579,7 +580,7 @@ impl Island {
         if a <= 0.01 {
             return;
         }
-        let grey = Rgba(160, 160, 166, 255).alpha(a);
+        let grey = GREY.alpha(a);
         let white = WHITE.alpha(a);
         match mode {
             Mode::Collapsed => {
@@ -1262,7 +1263,7 @@ fn page_shelf(cv: &mut Canvas, shelf: &[ShelfItem], r: Rect, hover: Option<Hit>,
 
 fn page_calendar(cv: &mut Canvas, env: &Env, r: Rect) {
     let red = Rgba(255, 69, 58, 255);
-    let grey = Rgba(150, 150, 158, 255);
+    let grey = GREY;
     let c = &env.clock;
     const DAYS: [&str; 7] = ["SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"];
     const MONTHS: [&str; 12] =
@@ -1295,7 +1296,7 @@ fn page_calendar(cv: &mut Canvas, env: &Env, r: Rect) {
 }
 
 fn page_system(cv: &mut Canvas, env: &Env, r: Rect) {
-    let grey = Rgba(150, 150, 158, 255);
+    let grey = GREY;
     let track = WHITE.alpha(0.14);
     let (cpu, ram, _, _) = env.stats;
     let vol = env.vol.map(|v| if v.1 { 0.0 } else { v.0 });

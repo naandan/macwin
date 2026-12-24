@@ -186,6 +186,8 @@ const HK_DOCK: i32 = 3;
 const HK_SEARCH: i32 = 4;
 /// Posted to start dragging a file out: it runs a message loop of its own.
 const DRAG_OUT: u32 = WM_APP + 20;
+/// Menu command from a second `macwin.exe`.
+const REMOTE: u32 = WM_APP + 21;
 
 impl App {
     fn new(host: win::Surface) -> App {
@@ -1541,6 +1543,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
+        REMOTE if matches!(wp.0, ID_LAUNCHPAD | ID_SEARCH) => {
+            with_app(|a| a.exec(wp.0, MenuKind::System));
+            return LRESULT(0);
+        }
         DRAG_OUT => {
             // Not inside with_app: the timer keeps running during the drag.
             if let Some(p) = DRAG.with(|d| d.borrow_mut().take()) {
@@ -1605,10 +1611,14 @@ fn main() {
         taskbar::force_restore();
         return;
     }
-    if args.iter().any(|a| a == "--quit") {
+    // Commands for the running instance.
+    let remote = [("--quit", WM_CLOSE, 0), ("--launchpad", REMOTE, ID_LAUNCHPAD), ("--search", REMOTE, ID_SEARCH)];
+    if let Some((_, msg, id)) = remote.iter().find(|r| args.iter().any(|a| a == r.0)) {
         unsafe {
             if let Ok(h) = FindWindowW(win::CLASS, w!("MacWin Host")) {
-                let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+                // Lets the running instance take the keyboard focus.
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
+                let _ = PostMessageW(h, *msg, WPARAM(*id), LPARAM(0));
             }
         }
         return;
