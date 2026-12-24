@@ -31,6 +31,7 @@ mod textfield;
 mod util;
 mod widgets;
 mod win;
+mod wmi;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
