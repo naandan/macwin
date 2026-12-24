@@ -49,6 +49,27 @@ impl Surface {
         Self::create(title, w, h, s, accept_files, true)
     }
 
+    /// A window that takes the keyboard focus (settings, alerts).
+    pub fn window(title: &str, w: f32, h: f32, s: f32, topmost: bool) -> Surface {
+        let surf = Self::create(title, w, h, s, false, topmost);
+        unsafe {
+            let ex = GetWindowLongW(surf.hwnd, GWL_EXSTYLE);
+            SetWindowLongW(surf.hwnd, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE.0 as i32));
+        }
+        surf
+    }
+
+    /// Bring to the front and focus.
+    pub fn activate(&self) {
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    pub fn takes_focus(hwnd: HWND) -> bool {
+        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 }
+    }
+
     pub fn create(title: &str, w: f32, h: f32, s: f32, accept_files: bool, topmost: bool) -> Surface {
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap();

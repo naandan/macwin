@@ -1,7 +1,7 @@
 //! Software rendering: tiny-skia for shapes/images, fontdue for text.
 //! All drawing coordinates are *logical* (DPI-independent); the canvas scales them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -30,9 +30,74 @@ impl Rgba {
 
 pub const WHITE: Rgba = Rgba::rgb(255, 255, 255);
 pub const BLACK: Rgba = Rgba::rgb(0, 0, 0);
-pub const ACCENT: Rgba = Rgba::rgb(10, 132, 255);
 pub const GREEN: Rgba = Rgba::rgb(48, 209, 88);
 pub const RED: Rgba = Rgba::rgb(255, 69, 58);
+
+/// macOS accent colours (System Settings > Appearance).
+pub const ACCENTS: [(&str, Rgba); 8] = [
+    ("blue", Rgba::rgb(10, 122, 255)),
+    ("purple", Rgba::rgb(165, 80, 167)),
+    ("pink", Rgba::rgb(247, 79, 158)),
+    ("red", Rgba::rgb(255, 82, 87)),
+    ("orange", Rgba::rgb(247, 130, 27)),
+    ("yellow", Rgba::rgb(240, 175, 0)),
+    ("green", Rgba::rgb(98, 186, 70)),
+    ("graphite", Rgba::rgb(140, 140, 144)),
+];
+
+thread_local! {
+    static ACCENT: Cell<Rgba> = const { Cell::new(ACCENTS[0].1) };
+    static SHADOW: Cell<f32> = const { Cell::new(1.0) };
+    static SEGOE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Global look shared by every surface (all painting happens on the UI thread).
+pub fn set_style(a: &crate::config::AppearanceCfg) {
+    ACCENT.with(|c| c.set(ACCENTS.iter().find(|(n, _)| *n == a.accent).unwrap_or(&ACCENTS[0]).1));
+    SHADOW.with(|c| c.set((a.shadow / 100.0).clamp(0.0, 2.0)));
+    let segoe = a.font == "segoe";
+    if SEGOE.with(|c| c.replace(segoe)) != segoe {
+        ENGINE.with(|e| *e.borrow_mut() = None);
+    }
+}
+
+pub fn accent() -> Rgba {
+    ACCENT.with(|c| c.get())
+}
+
+/// Text / fill colours of the current theme.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub dark: bool,
+    pub text: Rgba,
+    pub sub: Rgba,
+    /// Neutral control fill (off buttons, slider tracks).
+    pub fill: Rgba,
+    pub hover: Rgba,
+    pub sep: Rgba,
+}
+
+pub fn theme(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            dark,
+            text: WHITE.alpha(0.95),
+            sub: WHITE.alpha(0.58),
+            fill: WHITE.alpha(0.16),
+            hover: WHITE.alpha(0.10),
+            sep: WHITE.alpha(0.13),
+        }
+    } else {
+        Theme {
+            dark,
+            text: Rgba(24, 24, 27, 255),
+            sub: BLACK.alpha(0.56),
+            fill: BLACK.alpha(0.11),
+            hover: BLACK.alpha(0.06),
+            sep: BLACK.alpha(0.12),
+        }
+    }
+}
 
 /// Font weight / family selector.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -40,7 +105,6 @@ pub enum W {
     Regular,
     Semibold,
     Bold,
-    Icon,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,25 +114,6 @@ pub enum Align {
     Right,
 }
 
-// Segoe Fluent Icons / MDL2 code points.
-pub mod ico {
-    pub const WIFI: char = '\u{E701}';
-    pub const BLUETOOTH: char = '\u{E702}';
-    pub const BRIGHTNESS: char = '\u{E706}';
-    pub const MOON: char = '\u{E708}';
-    pub const AIRPLANE: char = '\u{E709}';
-    pub const SETTINGS: char = '\u{E713}';
-    pub const CAMERA: char = '\u{E722}';
-    pub const MUTE: char = '\u{E74F}';
-    pub const VOLUME: char = '\u{E767}';
-    pub const PLAY: char = '\u{E768}';
-    pub const PAUSE: char = '\u{E769}';
-    pub const PREV: char = '\u{E892}';
-    pub const NEXT: char = '\u{E893}';
-    pub const MUSIC: char = '\u{E8D6}';
-    pub const PLUG: char = '\u{E83E}';
-}
-
 type Glyph = Rc<(Metrics, Vec<u8>)>;
 
 struct Engine {
@@ -76,37 +121,47 @@ struct Engine {
     regular: usize,
     semibold: Option<usize>,
     bold: Option<usize>,
-    icon: Option<usize>,
     fallbacks: Vec<usize>,
     cache: HashMap<(usize, char, u32), Glyph>,
 }
 
 fn load_font(fonts: &mut Vec<Font>, dir: &str, names: &[&str]) -> Option<usize> {
-    for n in names {
-        if let Ok(bytes) = std::fs::read(format!("{dir}{n}")) {
-            if let Ok(f) = Font::from_bytes(bytes, FontSettings::default()) {
-                fonts.push(f);
-                return Some(fonts.len() - 1);
-            }
-        }
-    }
-    None
+    names.iter().find_map(|n| add_font(fonts, std::fs::read(format!("{dir}{n}")).ok()?))
 }
+
+fn add_font(fonts: &mut Vec<Font>, bytes: impl std::ops::Deref<Target = [u8]>) -> Option<usize> {
+    fonts.push(Font::from_bytes(bytes, FontSettings::default()).ok()?);
+    Some(fonts.len() - 1)
+}
+
+/// Inter (SIL OFL 1.1), the closest freely licensed match to the macOS system font.
+const INTER: [&[u8]; 3] = [
+    include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../assets/fonts/Inter-Bold.ttf"),
+];
 
 impl Engine {
     fn load() -> Engine {
         let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
         let mut fonts = Vec::new();
-        let regular = load_font(&mut fonts, &dir, &["segoeui.ttf", "arial.ttf", "tahoma.ttf"])
-            .expect("no usable system font found");
-        let semibold = load_font(&mut fonts, &dir, &["seguisb.ttf"]);
-        let bold = load_font(&mut fonts, &dir, &["segoeuib.ttf"]);
-        let icon = load_font(&mut fonts, &dir, &["SegoeIcons.ttf", "segmdl2.ttf"]);
-        let mut fallbacks = Vec::new();
-        if let Some(i) = load_font(&mut fonts, &dir, &["seguisym.ttf"]) {
-            fallbacks.push(i);
+        let mut segoe = None;
+        if SEGOE.with(|c| c.get()) {
+            segoe = load_font(&mut fonts, &dir, &["segoeui.ttf"]);
         }
-        Engine { fonts, regular, semibold, bold, icon, fallbacks, cache: HashMap::new() }
+        let (regular, semibold, bold) = match segoe {
+            Some(r) => (r, load_font(&mut fonts, &dir, &["seguisb.ttf"]), load_font(&mut fonts, &dir, &["segoeuib.ttf"])),
+            None => {
+                let mut f = |i: usize| add_font(&mut fonts, INTER[i]);
+                (f(0).expect("bundled font"), f(1), f(2))
+            }
+        };
+        // Scripts Inter doesn't cover come from the Windows fonts.
+        let fallbacks = ["segoeui.ttf", "seguisym.ttf", "msyh.ttc", "malgun.ttf", "YuGothR.ttc", "LeelawUI.ttf", "Nirmala.ttf"]
+            .iter()
+            .filter_map(|n| load_font(&mut fonts, &dir, &[n]))
+            .collect();
+        Engine { fonts, regular, semibold, bold, fallbacks, cache: HashMap::new() }
     }
 
     fn pick(&self, c: char, w: W) -> usize {
@@ -114,7 +169,6 @@ impl Engine {
             W::Regular => self.regular,
             W::Semibold => self.semibold.unwrap_or(self.regular),
             W::Bold => self.bold.or(self.semibold).unwrap_or(self.regular),
-            W::Icon => self.icon.unwrap_or(self.regular),
         };
         if c == ' ' || self.fonts[primary].lookup_glyph_index(c) != 0 {
             return primary;
@@ -161,24 +215,18 @@ impl Engine {
             let f = self.pick(c, w);
             let g = self.glyph(f, c, px);
             let (m, bmp) = (&g.0, &g.1);
-            let left = (pen + m.xmin as f32).round() as i32;
+            let left = pen + m.xmin as f32;
             let top = (baseline - m.height as f32 - m.ymin as f32).round() as i32;
-            blit_coverage(pm, bmp, m.width, m.height, left, top, col);
+            // Quarter-pixel horizontal positioning keeps the letter spacing even.
+            let q = (left * 4.0).round() / 4.0;
+            blit_coverage(pm, bmp, m.width, m.height, q.floor() as i32, top, q - q.floor(), col);
             pen += m.advance_width;
         }
     }
-
-    fn draw_centered_glyph(&mut self, pm: &mut Pixmap, c: char, cx: f32, cy: f32, px: f32, col: Rgba) {
-        let f = self.pick(c, W::Icon);
-        let g = self.glyph(f, c, px);
-        let m = &g.0;
-        let left = (cx - m.width as f32 / 2.0).round() as i32;
-        let top = (cy - m.height as f32 / 2.0).round() as i32;
-        blit_coverage(pm, &g.1, m.width, m.height, left, top, col);
-    }
 }
 
-fn blit_coverage(pm: &mut Pixmap, bmp: &[u8], gw: usize, gh: usize, left: i32, top: i32, col: Rgba) {
+fn blit_coverage(pm: &mut Pixmap, bmp: &[u8], gw: usize, gh: usize, left: i32, top: i32, frac: f32, col: Rgba) {
+    let f = (frac * 256.0) as u32;
     let pw = pm.width() as i32;
     let ph = pm.height() as i32;
     let data = pm.data_mut();
@@ -187,12 +235,13 @@ fn blit_coverage(pm: &mut Pixmap, bmp: &[u8], gw: usize, gh: usize, left: i32, t
         if py < 0 || py >= ph {
             continue;
         }
-        for gx in 0..gw as i32 {
+        for gx in 0..gw as i32 + (f > 0) as i32 {
             let px = left + gx;
             if px < 0 || px >= pw {
                 continue;
             }
-            let cov = bmp[(gy as usize) * gw + gx as usize] as u32;
+            let at = |x: i32| if x < 0 || x >= gw as i32 { 0 } else { bmp[gy as usize * gw + x as usize] as u32 };
+            let cov = (at(gx) * (256 - f) + at(gx - 1) * f) >> 8;
             if cov == 0 {
                 continue;
             }
@@ -225,21 +274,27 @@ fn with_engine<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
 }
 
 pub fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    corners_path(x, y, w, h, [r; 4])
+}
+
+/// Rounded rect with a radius per corner: top-left, top-right, bottom-right, bottom-left.
+pub fn corners_path(x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) -> Option<Path> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    let k = 0.552_284_8 * r;
+    let [a, b, c, d] = r.map(|r| r.min(w / 2.0).min(h / 2.0).max(0.0));
+    let k = 1.0 - 0.552_284_8;
+    let (x1, y1) = (x + w, y + h);
     let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.move_to(x + a, y);
+    pb.line_to(x1 - b, y);
+    pb.cubic_to(x1 - b * k, y, x1, y + b * k, x1, y + b);
+    pb.line_to(x1, y1 - c);
+    pb.cubic_to(x1, y1 - c * k, x1 - c * k, y1, x1 - c, y1);
+    pb.line_to(x + d, y1);
+    pb.cubic_to(x + d * k, y1, x, y1 - d * k, x, y1 - d);
+    pb.line_to(x, y + a);
+    pb.cubic_to(x, y + a * k, x + a * k, y, x + a, y);
     pb.close();
     pb.finish()
 }
@@ -295,6 +350,34 @@ impl Canvas {
         self.pm.fill(Color::TRANSPARENT);
     }
 
+    pub fn fill(&mut self, p: &Path, c: Rgba) {
+        let ts = self.ts();
+        self.pm.fill_path(p, &solid(c), FillRule::Winding, ts, None);
+    }
+
+    pub fn stroke(&mut self, p: &Path, width: f32, c: Rgba) {
+        let ts = self.ts();
+        let st = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+        self.pm.stroke_path(p, &solid(c), &st, ts, None);
+    }
+
+    /// Vertical gradient over the bounds of `p`.
+    pub fn fill_vgrad(&mut self, p: &Path, top: Rgba, bottom: Rgba) {
+        let b = p.bounds();
+        let Some(shader) = LinearGradient::new(
+            Point::from_xy(b.x(), b.top()),
+            Point::from_xy(b.x(), b.bottom()),
+            vec![GradientStop::new(0.0, top.color()), GradientStop::new(1.0, bottom.color())],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let ts = self.ts();
+        self.pm.fill_path(p, &paint, FillRule::Winding, ts, None);
+    }
+
     pub fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
         if c.3 == 0 {
             return;
@@ -314,35 +397,15 @@ impl Canvas {
     }
 
     pub fn rrect_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, top: Rgba, bottom: Rgba) {
-        let Some(p) = rrect_path(x, y, w, h, r) else { return };
-        let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x, y + h),
-            vec![GradientStop::new(0.0, top.color()), GradientStop::new(1.0, bottom.color())],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
-        let ts = self.ts();
-        self.pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+        if let Some(p) = rrect_path(x, y, w, h, r) {
+            self.fill_vgrad(&p, top, bottom);
+        }
     }
 
     pub fn squircle_vgrad(&mut self, x: f32, y: f32, w: f32, h: f32, top: Rgba, bottom: Rgba) {
-        let Some(p) = squircle_path(x, y, w, h) else { return };
-        let Some(shader) = LinearGradient::new(
-            Point::from_xy(x, y),
-            Point::from_xy(x, y + h),
-            vec![GradientStop::new(0.0, top.color()), GradientStop::new(1.0, bottom.color())],
-            SpreadMode::Pad,
-            Transform::identity(),
-        ) else {
-            return;
-        };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
-        let ts = self.ts();
-        self.pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+        if let Some(p) = squircle_path(x, y, w, h) {
+            self.fill_vgrad(&p, top, bottom);
+        }
     }
 
     pub fn squircle_stroke(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, c: Rgba) {
@@ -355,6 +418,7 @@ impl Canvas {
 
     /// Soft shadow for a squircle tile.
     pub fn squircle_shadow(&mut self, x: f32, y: f32, w: f32, h: f32, blur: f32, alpha: f32, dy: f32) {
+        let alpha = alpha * SHADOW.with(|c| c.get());
         let n = 6;
         for i in 0..n {
             let t = (i + 1) as f32 / n as f32;
@@ -453,7 +517,8 @@ impl Canvas {
 
     /// Cheap soft shadow: stacked translucent rounded rects.
     pub fn shadow(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, blur: f32, alpha: f32, dy: f32) {
-        let n = 8;
+        let alpha = alpha * SHADOW.with(|c| c.get());
+        let n = 14;
         for i in 0..n {
             let t = (i + 1) as f32 / n as f32;
             let e = blur * (1.0 - t);
@@ -463,7 +528,18 @@ impl Canvas {
     }
 
     pub fn image(&mut self, img: &Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, opacity: f32) {
-        let Some(p) = rrect_path(x, y, w, h, r) else { return };
+        if let Some(p) = rrect_path(x, y, w, h, r) {
+            self.image_path(img, &p, x, y, w, h, opacity);
+        }
+    }
+
+    /// Draw an icon, picking the mip level closest to its size on screen.
+    pub fn icon(&mut self, img: &Icon, x: f32, y: f32, sz: f32, opacity: f32) {
+        self.image(img.level(sz * self.s), x, y, sz, sz, 0.0, opacity);
+    }
+
+    /// Image stretched over (x, y, w, h), clipped to `p`.
+    pub fn image_path(&mut self, img: &Pixmap, p: &Path, x: f32, y: f32, w: f32, h: f32, opacity: f32) {
         let sx = w / img.width() as f32;
         let sy = h / img.height() as f32;
         let shader = Pattern::new(
@@ -475,7 +551,7 @@ impl Canvas {
         );
         let paint = Paint { shader, anti_alias: true, ..Default::default() };
         let ts = self.ts();
-        self.pm.fill_path(&p, &paint, FillRule::Winding, ts, None);
+        self.pm.fill_path(p, &paint, FillRule::Winding, ts, None);
     }
 
     pub fn measure(&self, text: &str, size: f32, w: W) -> f32 {
@@ -519,12 +595,6 @@ impl Canvas {
             }
         }
         "…".into()
-    }
-
-    pub fn glyph(&mut self, cx: f32, cy: f32, ch: char, size: f32, c: Rgba) {
-        let s = self.s;
-        let pm = &mut self.pm;
-        with_engine(|e| e.draw_centered_glyph(pm, ch, cx * s, cy * s, size * s, c));
     }
 }
 
@@ -596,5 +666,44 @@ impl Rect {
     }
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+/// Half-size copy (2x2 box filter on premultiplied pixels).
+pub fn halve(src: &Pixmap) -> Option<Pixmap> {
+    let (w, h) = (src.width() / 2, src.height() / 2);
+    let mut out = Pixmap::new(w.max(1), h.max(1))?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let sw = src.width() as usize * 4;
+    let d = src.data();
+    for (i, o) in out.data_mut().chunks_exact_mut(4).enumerate() {
+        let (x, y) = (i % w as usize, i / w as usize);
+        let p = y * 2 * sw + x * 8;
+        for c in 0..4 {
+            o[c] = ((d[p + c] as u32 + d[p + 4 + c] as u32 + d[p + sw + c] as u32 + d[p + sw + 4 + c] as u32 + 2) / 4) as u8;
+        }
+    }
+    Some(out)
+}
+
+/// An image with pre-filtered smaller versions, so shrinking it stays smooth.
+#[derive(Clone)]
+pub struct Icon(Rc<Vec<Pixmap>>);
+
+impl Icon {
+    pub fn new(pm: Pixmap) -> Icon {
+        let mut v = vec![pm];
+        while v.last().is_some_and(|p| p.width() >= 48 && p.height() >= 48) {
+            let Some(h) = halve(v.last().unwrap()) else { break };
+            v.push(h);
+        }
+        Icon(Rc::new(v))
+    }
+
+    /// Smallest level that is still at least `px` wide.
+    pub fn level(&self, px: f32) -> &Pixmap {
+        self.0.iter().rev().find(|p| p.width() as f32 >= px * 0.95).unwrap_or(&self.0[0])
     }
 }

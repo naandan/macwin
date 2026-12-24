@@ -38,6 +38,8 @@ pub struct Weather {
     /// WMO weather code
     pub code: i32,
     pub is_day: bool,
+    /// UTC offset of the location in hours.
+    pub utc_offset: f64,
 }
 
 #[derive(Clone, Default)]
@@ -60,7 +62,7 @@ pub enum Cmd {
     SetBluetooth(bool),
     SetAllRadios(bool),
     SetBrightness(f32),
-    /// Latitude, longitude for the weather widget.
+    /// Latitude, longitude of the global location.
     SetLocation(f64, f64),
 }
 
@@ -98,6 +100,7 @@ fn fetch_weather(lat: f64, lon: f64) -> Option<Weather> {
         temp: cur["temperature_2m"].as_f64()? as f32,
         code: cur["weather_code"].as_i64()? as i32,
         is_day: cur["is_day"].as_i64().unwrap_or(1) == 1,
+        utc_offset: v["utc_offset_seconds"].as_f64()? / 3600.0,
         high: daily["temperature_2m_max"][0].as_f64()? as f32,
         low: daily["temperature_2m_min"][0].as_f64()? as f32,
     })

@@ -1,13 +1,21 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod appicons;
 mod audio;
 mod config;
 mod control;
+mod dialog;
 mod dock;
 mod gfx;
 mod glass;
+mod hello;
 mod island;
+mod menu;
 mod menubar;
+mod prayer;
+mod settings;
+mod snapshot;
+mod symbols;
 mod sys;
 mod taskbar;
 mod util;
@@ -28,7 +36,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_TOP, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{AppEntry, Config, WidgetCfg, WIDGET_KINDS};
+use crate::config::{AppEntry, Config, CITIES, WIDGET_KINDS};
+use crate::gfx::set_style;
+use crate::menu::{Anchor, Menu, Popup};
+use crate::settings::Pane;
 use crate::sys::{Cmd, SysState};
 use crate::taskbar::AppBar;
 use crate::util::{Battery, Clock, Screen};
@@ -40,12 +51,15 @@ pub enum MenuKind {
     App(usize),
     Dock(Option<usize>),
     Widget(usize),
+    /// City list of the settings window.
+    City,
 }
 
 /// Things surfaces ask the app to do.
 pub enum Action {
     ToggleCC,
     HideCC,
+    ClosePopup,
     Quit,
     Sys(Cmd),
     SetVolume(f32),
@@ -60,7 +74,14 @@ pub enum Action {
     /// Menu-bar menu at a physical position.
     PopupMenu(MenuKind, i32, i32),
     AddApps(Vec<AppEntry>),
-    WidgetMoved(usize, f32, f32),
+    /// Index, x, y, size.
+    WidgetMoved(usize, f32, f32, f32),
+    /// New configuration to apply; the flag asks to save it (false while a slider moves).
+    Config(Box<Config>, bool),
+    /// Run a menu command by id.
+    Command(usize),
+    /// Confirmed in an alert (flag: reopen apps afterwards).
+    Power(dialog::Kind, bool),
     /// New order of pinned apps (indices into cfg.apps).
     ReorderApps(Vec<usize>),
     RemoveApp(usize),
@@ -87,9 +108,9 @@ pub struct Env {
     pub mb_h: f32,
     /// Physical y of the Dock's bottom edge.
     pub dock_bottom: i32,
-    /// Blurred wallpaper the glass surfaces refract.
-    pub backdrop: Option<std::rc::Rc<glass::Backdrop>>,
-    /// Bumped whenever the backdrop changes.
+    /// Glass of each kind of surface.
+    pub glass: glass::Materials,
+    /// Bumped whenever the look changes (wallpaper, theme, settings): repaint everything.
     pub bd_gen: u64,
     /// Visible frame of the foreground app window (physical), None for desktop / minimized.
     pub fg_rect: Option<RECT>,
@@ -115,8 +136,13 @@ struct App {
     last_slow: Instant,
     last_fg: HWND,
     lbtn_was_down: bool,
-    bd_key: String,
+    /// Either mouse button.
+    btn_was_down: bool,
+    store: glass::Store,
     last_fg_rect: Instant,
+    popup: Option<Popup>,
+    dialog: Option<dialog::Dialog>,
+    settings: Option<settings::Settings>,
 }
 
 const HK_CC: i32 = 1;
@@ -130,7 +156,7 @@ impl App {
         let mut env = Env {
             scr: util::screen(),
             cfg: cfg.clone(),
-            dark: util::is_dark(),
+            dark: effective_dark(&cfg),
             sys: SysState::default(),
             vol: None,
             battery: util::battery(),
@@ -144,10 +170,11 @@ impl App {
             stats: (0.0, 0.0, 0.0, 0.0),
             mb_h: 0.0,
             dock_bottom: 0,
-            backdrop: None,
+            glass: Default::default(),
             bd_gen: 0,
             fg_rect: None,
         };
+        set_style(&cfg.appearance);
         let dock = dock::Dock::new(cfg.clone(), &mut env);
         let cc = control::Control::new(&env);
         let mut app = App {
@@ -170,16 +197,26 @@ impl App {
             last_slow: Instant::now() - Duration::from_secs(10),
             last_fg: HWND::default(),
             lbtn_was_down: false,
-            bd_key: String::new(),
+            btn_was_down: false,
+            store: glass::Store::default(),
             last_fg_rect: Instant::now(),
+            popup: None,
+            dialog: None,
+            settings: None,
         };
         app.env.vol = app.audio.get();
         app.rebuild();
+        if app.cfg.notch.hello {
+            if let Some(i) = &mut app.island {
+                i.say_hello();
+            }
+        }
         app
     }
 
     /// Recreate every surface from `self.cfg`.
     fn rebuild(&mut self) {
+        self.popup = None;
         self.widgets.clear();
         self.island = None;
         self.menubar = None;
@@ -191,7 +228,10 @@ impl App {
             taskbar::restore();
         }
         self.env.cfg = self.cfg.clone();
+        set_style(&self.cfg.appearance);
+        self.env.dark = effective_dark(&self.cfg);
         self.compute_layout();
+        self.refresh_look();
         if self.cfg.menubar.enabled {
             self.menubar = Some(menubar::MenuBar::new(&self.env));
         }
@@ -204,27 +244,90 @@ impl App {
             self.widgets.push(widgets::Widget::new(&self.env, i, w));
         }
         self.update_appbars();
-        let _ = self.tx.send(Cmd::SetLocation(self.cfg.weather.latitude, self.cfg.weather.longitude));
+        let _ = self.tx.send(Cmd::SetLocation(self.cfg.location.latitude, self.cfg.location.longitude));
     }
 
     fn compute_layout(&mut self) {
         self.env.scr = util::screen();
-        self.env.mb_h = if self.cfg.menubar.enabled { menubar::MB_H } else { 0.0 };
+        self.env.mb_h = if self.cfg.menubar.enabled { self.cfg.menubar.height.clamp(22.0, 48.0).round() } else { 0.0 };
         let mon = self.env.scr.mon;
         self.env.dock_bottom = taskbar::visible_bottom_taskbar_top(mon.bottom).unwrap_or(mon.bottom);
         self.refresh_backdrop();
     }
 
-    /// Rebuild the glass backdrop when the wallpaper or monitor changed.
+    /// Rebuild the glass when the wallpaper or monitor changed.
     fn refresh_backdrop(&mut self) {
-        let m = self.env.scr.mon;
-        let key = format!("{}|{},{},{},{}", glass::wallpaper_key(), m.left, m.top, m.right, m.bottom);
-        if key == self.bd_key {
+        if self.store.refresh(self.env.scr.mon) {
+            self.refresh_look();
+        }
+    }
+
+    /// Recompute the glass materials and repaint every surface.
+    fn refresh_look(&mut self) {
+        self.env.glass = self.store.materials(self.env.scr.mon, &self.cfg);
+        self.env.bd_gen += 1;
+    }
+
+    /// Switch to a new configuration, touching only what changed.
+    fn apply(&mut self, new: Config, save: bool) {
+        let old = std::mem::replace(&mut self.cfg, new);
+        if save {
+            config::save(&self.cfg);
+        }
+        if old == self.cfg {
+            if save {
+                // End of a slider drag: the bars may have a new size.
+                self.update_appbars();
+            }
             return;
         }
-        self.bd_key = key;
-        self.env.backdrop = glass::build(m).map(std::rc::Rc::new);
-        self.env.bd_gen += 1;
+        let (o, n) = (&old, &self.cfg);
+        let kinds = |c: &Config| c.widgets.iter().map(|w| w.kind.clone()).collect::<Vec<_>>();
+        if o.dock.hide_taskbar != n.dock.hide_taskbar
+            || o.dock.dynamic_island != n.dock.dynamic_island
+            || o.menubar.enabled != n.menubar.enabled
+            || kinds(o) != kinds(n)
+        {
+            self.rebuild();
+            return;
+        }
+        let (bar, notch) = (o.menubar.height != n.menubar.height, o.notch.style != n.notch.style);
+        let dock = o.dock != n.dock || o.apps != n.apps;
+        let widgets = o.widgets != n.widgets;
+        let modules = o.control_center != n.control_center;
+        if o.location != n.location {
+            self.sys.lock().unwrap().weather = None;
+            let _ = self.tx.send(Cmd::SetLocation(n.location.latitude, n.location.longitude));
+        }
+        set_style(&self.cfg.appearance);
+        self.env.dark = effective_dark(&self.cfg);
+        self.env.cfg = self.cfg.clone();
+        if bar {
+            self.compute_layout();
+            if let Some(m) = &mut self.menubar {
+                m.relayout(&self.env);
+            }
+        }
+        if bar || notch {
+            if let Some(i) = &mut self.island {
+                i.relayout(&self.env);
+            }
+        }
+        if bar || modules {
+            self.cc.relayout(&self.env);
+        }
+        if dock {
+            self.dock.set_cfg(self.cfg.clone(), &self.env);
+        }
+        if widgets {
+            for (w, c) in self.widgets.iter_mut().zip(&self.cfg.widgets) {
+                w.configure(&self.env, c);
+            }
+        }
+        if (bar || dock) && save {
+            self.update_appbars();
+        }
+        self.refresh_look();
     }
 
     fn update_appbars(&mut self) {
@@ -252,6 +355,8 @@ impl App {
         if let Some(m) = &self.menubar {
             v.push(m.surf.hwnd);
         }
+        v.extend(self.dialog.iter().map(|d| d.surf.hwnd));
+        v.extend(self.settings.iter().map(|d| d.surf.hwnd));
         v.extend(self.widgets.iter().map(|w| w.surf.hwnd));
         v
     }
@@ -302,7 +407,7 @@ impl App {
             let v = self.audio.get();
             if let (Some(old), Some(new)) = (self.env.vol, v) {
                 let changed = (old.0 - new.0).abs() > 0.004 || old.1 != new.1;
-                if changed && !self.cc.is_open() {
+                if changed && !self.cc.is_open() && self.cfg.notch.volume_hud {
                     if let Some(i) = &mut self.island {
                         i.volume_hud(new.0, new.1);
                     }
@@ -313,7 +418,11 @@ impl App {
 
         if now - self.last_slow > Duration::from_secs(1) {
             self.last_slow = now;
-            self.env.dark = util::is_dark();
+            let dark = effective_dark(&self.cfg);
+            if dark != self.env.dark {
+                self.env.dark = dark;
+                self.env.bd_gen += 1;
+            }
             self.env.battery = util::battery();
             self.env.fullscreen = util::foreground_fullscreen(&self.own_hwnds());
             let (ram, used, total) = util::memory();
@@ -339,6 +448,17 @@ impl App {
                 self.cc.set_open(false);
             }
         }
+        // A click anywhere else closes the menu (the menu bar handles its own clicks).
+        let right = unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } as u16 & 0x8000 != 0;
+        let any = down || right;
+        if any && !self.btn_was_down {
+            let c = self.env.cursor;
+            let on_bar = self.menubar.as_ref().is_some_and(|m| m.surf.contains_screen(c));
+            if !on_bar && self.popup.as_ref().is_some_and(|p| !p.contains(c)) {
+                self.close_popup();
+            }
+        }
+        self.btn_was_down = any;
         self.lbtn_was_down = down;
 
         self.dock.tick(&mut self.env, dt);
@@ -352,6 +472,20 @@ impl App {
         for w in &mut self.widgets {
             w.tick(&mut self.env);
         }
+        if self.popup.is_some() {
+            if let Some(m) = &mut self.menubar {
+                m.slide(&mut self.env);
+            }
+        }
+        if self.popup.as_mut().is_some_and(|p| !p.tick(&self.env)) {
+            self.close_popup();
+        }
+        if self.dialog.as_mut().is_some_and(|d| !d.tick(&mut self.env, dt)) {
+            self.dialog = None;
+        }
+        if self.settings.as_mut().is_some_and(|d| !d.tick(&mut self.env, dt)) {
+            self.settings = None;
+        }
         self.run_actions();
     }
 
@@ -363,7 +497,26 @@ impl App {
             let _ = GetCursorPos(&mut p);
         }
         self.env.cursor = (p.x, p.y);
-        if hwnd == self.dock.surf.hwnd {
+        // Press on a menu title, drag into the menu, release: the release can land anywhere.
+        if msg == WM_LBUTTONUP {
+            let picked = self.popup.as_mut().filter(|p| p.contains(self.env.cursor)).map(|p| (p.release(&self.env), p.kind));
+            if let Some((id, kind)) = picked {
+                if let Some(id) = id {
+                    self.close_popup();
+                    self.exec(id, kind);
+                }
+                self.run_actions();
+                return;
+            }
+        }
+        if self.popup.as_ref().is_some_and(|p| p.hwnd_level(hwnd).is_some()) {
+            return;
+        }
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.mouse(&mut self.env, msg, lx, ly);
+        } else if let Some(d) = self.settings.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.mouse(&mut self.env, msg, lx, ly);
+        } else if hwnd == self.dock.surf.hwnd {
             self.dock.mouse(&mut self.env, msg, lx, ly);
         } else if hwnd == self.cc.surf.hwnd {
             self.cc.mouse(&mut self.env, msg, lx, ly);
@@ -377,6 +530,44 @@ impl App {
         self.run_actions();
     }
 
+    fn key(&mut self, hwnd: HWND, k: VIRTUAL_KEY) {
+        if let Some(d) = self.dialog.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.key(&mut self.env, k);
+        } else if let Some(d) = self.settings.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            if self.popup.is_none() {
+                d.key(k);
+            }
+        }
+        self.run_actions();
+    }
+
+    fn close_popup(&mut self) {
+        self.popup = None;
+        if let Some(m) = &mut self.menubar {
+            m.close_menu();
+        }
+    }
+
+    fn ask(&mut self, kind: dialog::Kind) {
+        let mut d = dialog::Dialog::new(&self.env, kind);
+        d.tick(&mut self.env, 0.016);
+        d.surf.activate();
+        self.dialog = Some(d);
+    }
+
+    fn open_settings(&mut self, pane: Pane) {
+        self.cc.set_open(false);
+        match &mut self.settings {
+            Some(s) => s.show(pane),
+            None => self.settings = Some(settings::Settings::new(&self.env, pane)),
+        }
+        // Must be on screen before it can take the focus.
+        if let Some(s) = &mut self.settings {
+            s.tick(&mut self.env, 0.016);
+            s.surf.activate();
+        }
+    }
+
     fn hotkey(&mut self, id: i32) {
         match id {
             HK_CC => self.cc.toggle(),
@@ -387,7 +578,9 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        self.popup = None;
         self.compute_layout();
+        self.refresh_look();
         self.dock.relayout(&self.env);
         if let Some(m) = &mut self.menubar {
             m.relayout(&self.env);
@@ -399,9 +592,11 @@ impl App {
         self.update_appbars();
     }
 
-    fn save_and_rebuild(&mut self) {
-        config::save(&self.cfg);
-        self.rebuild();
+    /// Change the configuration, save and apply it.
+    fn edit(&mut self, f: impl FnOnce(&mut Config)) {
+        let mut c = self.cfg.clone();
+        f(&mut c);
+        self.apply(c, true);
     }
 
     fn run_actions(&mut self) {
@@ -417,6 +612,7 @@ impl App {
         match a {
             Action::ToggleCC => self.cc.toggle(),
             Action::HideCC => self.cc.set_open(false),
+            Action::ClosePopup => self.close_popup(),
             Action::Quit => unsafe { PostQuitMessage(0) },
             Action::Sys(c) => {
                 let _ = self.tx.send(c);
@@ -432,8 +628,14 @@ impl App {
                 }
             }
             Action::ToggleDark => {
-                self.env.dark = !self.env.dark;
-                util::set_dark(self.env.dark);
+                let dark = !self.env.dark;
+                util::set_dark(dark);
+                // The switch drives Windows, so MacWin goes back to following it.
+                let mut c = self.cfg.clone();
+                c.appearance.theme = "system".into();
+                self.apply(c, true);
+                self.env.dark = dark;
+                self.env.bd_gen += 1;
             }
             Action::Lock => {
                 self.cc.set_open(false);
@@ -458,33 +660,37 @@ impl App {
                 }
                 self.menu(kind, p.x, p.y, true);
             }
-            Action::PopupMenu(kind, x, y) => {
-                self.menu(kind, x, y, false);
-                if let Some(m) = &mut self.menubar {
-                    m.close_menu();
-                }
-            }
+            Action::PopupMenu(kind, x, y) => self.menu(kind, x, y, false),
+            Action::Config(c, save) => self.apply(*c, save),
+            Action::Command(id) => self.exec(id, MenuKind::System),
+            Action::Power(kind, reopen) => match kind {
+                dialog::Kind::Shutdown => util::shutdown_pc(reopen),
+                dialog::Kind::Restart => util::restart_pc(reopen),
+                dialog::Kind::LogOut => util::log_out(),
+                dialog::Kind::EmptyTrash => util::empty_recycle_bin(),
+                dialog::Kind::About => util::shell_open("ms-settings:about", "", None),
+            },
             Action::AddApps(apps) => {
-                self.cfg.apps.extend(apps);
-                self.save_and_rebuild();
+                self.edit(|c| c.apps.extend(apps));
             }
             Action::ReorderApps(order) => {
                 let n = self.cfg.apps.len();
                 if order.len() == n && order.iter().all(|&i| i < n) {
-                    self.cfg.apps = order.iter().map(|&i| self.cfg.apps[i].clone()).collect();
-                    self.save_and_rebuild();
+                    self.edit(|c| c.apps = order.iter().map(|&i| c.apps[i].clone()).collect());
                 }
             }
             Action::RemoveApp(i) => {
                 if i < self.cfg.apps.len() {
-                    self.cfg.apps.remove(i);
-                    self.save_and_rebuild();
+                    self.edit(|c| {
+                        c.apps.remove(i);
+                    });
                 }
             }
-            Action::WidgetMoved(i, x, y) => {
+            Action::WidgetMoved(i, x, y, size) => {
                 if let Some(w) = self.cfg.widgets.get_mut(i) {
                     w.x = x;
                     w.y = y;
+                    w.size = size;
                     config::save(&self.cfg);
                     self.env.cfg = self.cfg.clone();
                 }
@@ -495,10 +701,9 @@ impl App {
     // ------------------------------------------------------------------ menus
 
     fn menu(&mut self, kind: MenuKind, x: i32, y: i32, at_cursor: bool) {
-        let owner = self.host.hwnd;
-        let m = Menu::new();
+        let mut m = Menu::new();
         match kind {
-            MenuKind::System => self.system_menu(&m),
+            MenuKind::System => system_menu(&mut m),
             MenuKind::AppName => {
                 let n = self.env.active_name.clone();
                 m.item(ID_APP_SHOW_IN_EXPLORER, "Show in File Explorer", false);
@@ -506,48 +711,33 @@ impl App {
                 m.item(ID_APP_HIDE, &format!("Hide {n}"), false);
                 m.item(ID_APP_QUIT, &format!("Quit {n}\tAlt+F4"), false);
             }
-            MenuKind::App(i) => app_menu(&m, i),
+            MenuKind::App(i) => app_menu(&mut m, i),
             MenuKind::Dock(item) => {
                 if let Some(i) = item {
-                    self.dock_item_menu(&m, i);
+                    self.dock_item_menu(&mut m, i);
                 }
-                m.sub("Dock Settings", dock_settings_menu(&self.cfg));
-                m.sub("MacWin Settings", settings_menu(&self.cfg));
+                m.sub("Automatically Hide Dock", hide_menu(&self.cfg));
+                m.item(ID_MAGNIFY, "Magnification", self.cfg.dock.magnification > 1.01);
+                m.item(ID_DOCK_SETTINGS, "Dock Settings…", false);
                 m.sep();
-                m.item(ID_QUIT_MACWIN, "Quit MacWin\tCtrl+Alt+Q", false);
+                m.item(ID_QUIT_MACWIN, "Quit MacWin\tAlt+Ctrl+Q", false);
             }
             MenuKind::Widget(_) => {
                 m.item(ID_WIDGET_REMOVE, "Remove Widget", false);
                 m.sub("Add Widget", widgets_menu(&self.cfg));
-                m.sub("Weather City", city_menu(&self.cfg));
-                m.item(ID_RESET_WIDGETS, "Reset Widget Positions", false);
+                m.sub("Location", city_menu(&self.cfg));
+                m.sep();
+                m.item(ID_WIDGET_SETTINGS, "Widget Settings…", false);
             }
+            MenuKind::City => m = city_menu(&self.cfg),
         }
-        let cmd = m.track(owner, x, y, at_cursor);
-        if cmd != 0 {
-            self.exec(cmd, kind);
-        }
+        // Menus opened in the lower half of the screen grow upwards.
+        let mon = self.env.scr.mon;
+        let up = at_cursor && y > mon.top + (mon.bottom - mon.top) / 2;
+        self.popup = Some(Popup::open(&self.env, m, kind, if up { Anchor::Above(x, y) } else { Anchor::Below(x, y) }));
     }
 
-    fn system_menu(&self, m: &Menu) {
-        m.item(ID_ABOUT, "About This PC", false);
-        m.item(ID_SYS_SETTINGS, "System Settings…", false);
-        m.sep();
-        m.sub("MacWin Settings", settings_menu(&self.cfg));
-        m.sep();
-        m.item(ID_FORCE_QUIT, "Force Quit…\tCtrl+Shift+Esc", false);
-        m.sep();
-        m.item(ID_SLEEP, "Sleep", false);
-        m.item(ID_RESTART, "Restart…", false);
-        m.item(ID_SHUTDOWN, "Shut Down…", false);
-        m.sep();
-        m.item(ID_LOCK, "Lock Screen\tWin+L", false);
-        m.item(ID_LOGOUT, "Log Out…", false);
-        m.sep();
-        m.item(ID_QUIT_MACWIN, "Quit MacWin\tCtrl+Alt+Q", false);
-    }
-
-    fn dock_item_menu(&self, m: &Menu, i: usize) {
+    fn dock_item_menu(&self, m: &mut Menu, i: usize) {
         use dock::Kind;
         let Some(kind) = self.dock.item_kind(i) else { return };
         match kind {
@@ -577,7 +767,7 @@ impl App {
             }
             Kind::Trash => {
                 m.item(ID_DOCK_OPEN, "Open", false);
-                m.item(ID_EMPTY_TRASH, "Empty Recycle Bin", false);
+                m.item(ID_EMPTY_TRASH, "Empty Recycle Bin…", false);
                 m.sep();
             }
             _ => {}
@@ -629,14 +819,14 @@ impl App {
             ID_TIPS => util::shell_open("ms-get-started:", "", None),
 
             // ---- system
-            ID_ABOUT => util::shell_open("ms-settings:about", "", None),
+            ID_ABOUT => self.ask(dialog::Kind::About),
             ID_SYS_SETTINGS => util::shell_open("ms-settings:", "", None),
             ID_FORCE_QUIT => util::shell_open("taskmgr.exe", "", None),
             ID_SLEEP => util::sleep_pc(),
-            ID_RESTART => util::restart_pc(),
-            ID_SHUTDOWN => util::shutdown_pc(),
+            ID_RESTART => self.ask(dialog::Kind::Restart),
+            ID_SHUTDOWN => self.ask(dialog::Kind::Shutdown),
             ID_LOCK => util::lock_screen(),
-            ID_LOGOUT => util::log_out(),
+            ID_LOGOUT => self.ask(dialog::Kind::LogOut),
             ID_QUIT_MACWIN => unsafe { PostQuitMessage(0) },
 
             // ---- dock item
@@ -654,35 +844,33 @@ impl App {
             }
             ID_DOCK_REMOVE => {
                 if let Some(dock::Kind::App(ai)) = dock_item.and_then(|i| self.dock.item_kind(i)) {
-                    self.cfg.apps.remove(ai);
-                    self.save_and_rebuild();
+                    self.edit(|c| {
+                        c.apps.remove(ai);
+                    });
                 }
             }
             ID_DOCK_LEFT | ID_DOCK_RIGHT => {
                 if let Some(dock::Kind::App(ai)) = dock_item.and_then(|i| self.dock.item_kind(i)) {
                     let j = if cmd == ID_DOCK_LEFT { ai.wrapping_sub(1) } else { ai + 1 };
                     if j < self.cfg.apps.len() {
-                        self.cfg.apps.swap(ai, j);
-                        self.save_and_rebuild();
+                        self.edit(|c| c.apps.swap(ai, j));
                     }
                 }
             }
             ID_AUTOHIDE_SMART | ID_AUTOHIDE_ALWAYS | ID_AUTOHIDE_NEVER => {
-                self.cfg.dock.autohide = match cmd {
+                let mode = match cmd {
                     ID_AUTOHIDE_SMART => "smart",
                     ID_AUTOHIDE_ALWAYS => "always",
                     _ => "never",
-                }
-                .into();
-                self.save_and_rebuild();
+                };
+                self.edit(|c| c.dock.autohide = mode.into());
             }
             ID_DOCK_KEEP => {
                 if let Some(i) = dock_item {
                     if let Some(dock::Kind::Running { path }) = self.dock.item_kind(i) {
                         let name = self.dock.item_name(i);
                         let process = self.dock.item_process(i);
-                        self.cfg.apps.push(AppEntry { name, path, args: String::new(), process, icon: None });
-                        self.save_and_rebuild();
+                        self.edit(|c| c.apps.push(AppEntry { name, path, args: String::new(), process, icon: None }));
                     }
                 }
             }
@@ -698,51 +886,24 @@ impl App {
                     }
                 }
             }
-            ID_EMPTY_TRASH => util::empty_recycle_bin(),
+            ID_EMPTY_TRASH => self.ask(dialog::Kind::EmptyTrash),
 
             // ---- settings
-            ID_MAGNIFY => {
-                self.cfg.dock.magnification = if self.cfg.dock.magnification > 1.01 { 1.0 } else { 1.7 };
-                self.save_and_rebuild();
-            }
-            ID_SIZE_S | ID_SIZE_M | ID_SIZE_L => {
-                self.cfg.dock.icon_size = match cmd {
-                    ID_SIZE_S => 40.0,
-                    ID_SIZE_M => 50.0,
-                    _ => 64.0,
-                };
-                self.save_and_rebuild();
-            }
-            ID_STYLE_MAC | ID_STYLE_NATIVE => {
-                self.cfg.dock.icon_style = if cmd == ID_STYLE_MAC { "mac" } else { "native" }.into();
-                self.save_and_rebuild();
-            }
-            ID_LAUNCHPAD | ID_RUNNING | ID_TRASH | ID_CC_ICON | ID_HIDE_TASKBAR | ID_RESERVE | ID_ISLAND | ID_MENUBAR => {
-                let d = &mut self.cfg.dock;
-                let f = match cmd {
-                    ID_LAUNCHPAD => &mut d.show_launchpad,
-                    ID_RUNNING => &mut d.show_running_apps,
-                    ID_TRASH => &mut d.show_trash,
-                    ID_CC_ICON => &mut d.show_control_center,
-                    ID_HIDE_TASKBAR => &mut d.hide_taskbar,
-                    ID_RESERVE => &mut d.reserve_space,
-                    ID_ISLAND => &mut d.dynamic_island,
-                    _ => &mut self.cfg.menubar.enabled,
-                };
-                *f = !*f;
-                self.save_and_rebuild();
-            }
-            ID_MB_BATTERY | ID_MB_DATE | ID_MB_SECONDS | ID_MB_24H | ID_FAHRENHEIT => {
-                let f = match cmd {
-                    ID_MB_BATTERY => &mut self.cfg.menubar.show_battery_percent,
-                    ID_MB_DATE => &mut self.cfg.menubar.show_date,
-                    ID_MB_SECONDS => &mut self.cfg.menubar.show_seconds,
-                    ID_MB_24H => &mut self.cfg.menubar.use_24h,
-                    _ => &mut self.cfg.weather.fahrenheit,
-                };
-                *f = !*f;
-                config::save(&self.cfg);
-                self.env.cfg = self.cfg.clone();
+            ID_MAGNIFY => self.edit(|c| c.dock.magnification = if c.dock.magnification > 1.01 { 1.0 } else { 1.7 }),
+            ID_FAHRENHEIT => self.edit(|c| c.weather.fahrenheit = !c.weather.fahrenheit),
+            ID_SETTINGS => self.open_settings(Pane::General),
+            ID_DOCK_SETTINGS => self.open_settings(Pane::Dock),
+            ID_WIDGET_SETTINGS => self.open_settings(Pane::Widgets),
+            ID_RESET_GLASS => self.edit(|c| {
+                let d = config::AppearanceCfg::default();
+                c.glass = Default::default();
+                c.appearance.vibrancy = d.vibrancy;
+                c.appearance.shadow = d.shadow;
+            }),
+            ID_HELLO => {
+                if let Some(i) = &mut self.island {
+                    i.say_hello();
+                }
             }
             ID_OPEN_ICONS => {
                 let d = config::expand_env(&self.cfg.dock.icons_dir);
@@ -757,43 +918,27 @@ impl App {
             ID_WIDGET_REMOVE => {
                 if let MenuKind::Widget(i) = kind {
                     if i < self.cfg.widgets.len() {
-                        self.cfg.widgets.remove(i);
-                        self.save_and_rebuild();
+                        self.edit(|c| {
+                            c.widgets.remove(i);
+                        });
                     }
                 }
             }
-            ID_RESET_WIDGETS => {
+            ID_RESET_WIDGETS => self.edit(|c| {
                 let defaults = config::default_widgets();
-                for (i, w) in self.cfg.widgets.iter_mut().enumerate() {
-                    let d = defaults.iter().find(|d| d.kind == w.kind).cloned().unwrap_or(WidgetCfg {
-                        kind: w.kind.clone(),
-                        x: 24.0 + (i % 2) as f32 * 176.0,
-                        y: 52.0 + (i / 2) as f32 * 176.0,
-                    });
-                    w.x = d.x;
-                    w.y = d.y;
+                c.widget_size = config::WIDGET_SIZE;
+                for w in &mut c.widgets {
+                    if let Some(d) = defaults.iter().find(|d| d.kind == w.kind) {
+                        *w = d.clone();
+                    }
                 }
-                self.save_and_rebuild();
-            }
+            }),
             c if (ID_WIDGET_KIND..ID_WIDGET_KIND + WIDGET_KINDS.len()).contains(&c) => {
-                let kind = WIDGET_KINDS[c - ID_WIDGET_KIND].0;
-                if self.cfg.widgets.iter().any(|w| w.kind == kind) {
-                    self.cfg.widgets.retain(|w| w.kind != kind);
-                } else {
-                    let d = config::default_widgets().into_iter().find(|d| d.kind == kind).unwrap();
-                    self.cfg.widgets.push(d);
-                }
-                self.save_and_rebuild();
+                self.edit(|cfg| settings::toggle_widget(cfg, WIDGET_KINDS[c - ID_WIDGET_KIND].0));
             }
             c if (ID_CITY..ID_CITY + CITIES.len()).contains(&c) => {
-                let (name, lat, lon) = CITIES[c - ID_CITY];
-                self.cfg.weather.city = name.into();
-                self.cfg.weather.latitude = lat;
-                self.cfg.weather.longitude = lon;
-                config::save(&self.cfg);
-                self.env.cfg = self.cfg.clone();
-                self.sys.lock().unwrap().weather = None;
-                let _ = self.tx.send(Cmd::SetLocation(lat, lon));
+                let (city, latitude, longitude) = CITIES[c - ID_CITY];
+                self.edit(|cfg| cfg.location = config::LocationCfg { city: city.into(), latitude, longitude });
             }
             _ => {}
         }
@@ -857,99 +1002,48 @@ const ID_AUTOHIDE_ALWAYS: usize = 231;
 const ID_AUTOHIDE_NEVER: usize = 232;
 
 const ID_MAGNIFY: usize = 201;
-const ID_SIZE_S: usize = 202;
-const ID_SIZE_M: usize = 203;
-const ID_SIZE_L: usize = 204;
-const ID_HIDE_TASKBAR: usize = 205;
-const ID_RESERVE: usize = 206;
-const ID_STYLE_MAC: usize = 207;
-const ID_STYLE_NATIVE: usize = 208;
-const ID_LAUNCHPAD: usize = 209;
-const ID_ISLAND: usize = 210;
-const ID_MENUBAR: usize = 211;
+pub const ID_SETTINGS: usize = 202;
+const ID_DOCK_SETTINGS: usize = 203;
+const ID_WIDGET_SETTINGS: usize = 204;
+pub const ID_RESET_GLASS: usize = 205;
+pub const ID_HELLO: usize = 206;
 const ID_EDIT_CONFIG: usize = 212;
 const ID_RELOAD_MACWIN: usize = 213;
 const ID_OPEN_ICONS: usize = 214;
-const ID_RUNNING: usize = 215;
-const ID_TRASH: usize = 216;
-const ID_CC_ICON: usize = 217;
-const ID_MB_BATTERY: usize = 218;
-const ID_MB_DATE: usize = 219;
-const ID_MB_SECONDS: usize = 220;
-const ID_MB_24H: usize = 221;
 
 const ID_WIDGET_KIND: usize = 300;
 const ID_CITY: usize = 350;
-const ID_FAHRENHEIT: usize = 370;
-const ID_RESET_WIDGETS: usize = 371;
+const ID_FAHRENHEIT: usize = 390;
+const ID_RESET_WIDGETS: usize = 391;
 const ID_WIDGET_REMOVE: usize = 501;
 
-const CITIES: [(&str, f64, f64); 14] = [
-    ("Jakarta", -6.2088, 106.8456),
-    ("Bandung", -6.9175, 107.6191),
-    ("Surabaya", -7.2575, 112.7521),
-    ("Yogyakarta", -7.7956, 110.3695),
-    ("Semarang", -6.9667, 110.4167),
-    ("Medan", 3.5952, 98.6722),
-    ("Makassar", -5.1477, 119.4327),
-    ("Denpasar", -8.6705, 115.2126),
-    ("Balikpapan", -1.2379, 116.8529),
-    ("Singapore", 1.3521, 103.8198),
-    ("Kuala Lumpur", 3.1390, 101.6869),
-    ("Tokyo", 35.6762, 139.6503),
-    ("London", 51.5072, -0.1276),
-    ("New York", 40.7128, -74.0060),
-];
-
-struct Menu(HMENU);
-
-impl Menu {
-    fn new() -> Menu {
-        Menu(unsafe { CreatePopupMenu().expect("CreatePopupMenu") })
-    }
-    fn item(&self, id: usize, text: &str, checked: bool) {
-        let t = HSTRING::from(text);
-        let flags = MF_STRING | if checked { MF_CHECKED } else { MF_UNCHECKED };
-        unsafe {
-            let _ = AppendMenuW(self.0, flags, id, &t);
-        }
-    }
-    fn sep(&self) {
-        unsafe {
-            let _ = AppendMenuW(self.0, MF_SEPARATOR, 0, PCWSTR::null());
-        }
-    }
-    /// Attach a submenu (owned by this menu afterwards).
-    fn sub(&self, text: &str, m: Menu) {
-        let t = HSTRING::from(text);
-        unsafe {
-            let _ = AppendMenuW(self.0, MF_POPUP, m.0 .0 as usize, &t);
-        }
-        std::mem::forget(m);
-    }
-    fn track(self, owner: HWND, x: i32, y: i32, at_cursor: bool) -> usize {
-        unsafe {
-            let _ = SetForegroundWindow(owner);
-            let mut flags = TPM_RETURNCMD | TPM_LEFTBUTTON | TPM_RIGHTBUTTON;
-            if at_cursor {
-                flags |= TPM_BOTTOMALIGN;
-            }
-            let r = TrackPopupMenu(self.0, flags, x, y, 0, owner, None);
-            let _ = PostMessageW(owner, WM_NULL, WPARAM(0), LPARAM(0));
-            r.0 as usize
-        }
+/// Theme after the user's override.
+fn effective_dark(cfg: &Config) -> bool {
+    match cfg.appearance.theme.as_str() {
+        "light" => false,
+        "dark" => true,
+        _ => util::is_dark(),
     }
 }
 
-impl Drop for Menu {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = DestroyMenu(self.0);
-        }
-    }
+fn system_menu(m: &mut Menu) {
+    m.item(ID_ABOUT, "About This PC", false);
+    m.item(ID_SYS_SETTINGS, "System Settings…", false);
+    m.item(ID_SETTINGS, "MacWin Settings…", false);
+    m.sep();
+    m.item(ID_FORCE_QUIT, "Force Quit…\tShift+Ctrl+Esc", false);
+    m.sep();
+    m.item(ID_SLEEP, "Sleep", false);
+    m.item(ID_RESTART, "Restart…", false);
+    m.item(ID_SHUTDOWN, "Shut Down…", false);
+    m.sep();
+    m.item(ID_LOCK, "Lock Screen\tWin+L", false);
+    m.item(ID_LOGOUT, "Log Out…", false);
+    m.sep();
+    m.item(ID_QUIT_MACWIN, "Quit MacWin\tAlt+Ctrl+Q", false);
 }
 
-fn app_menu(m: &Menu, i: usize) {
+fn app_menu(m: &mut Menu, i: usize) {
     match i {
         0 => {
             m.item(ID_NEW_WINDOW, "New Window\tCtrl+N", false);
@@ -957,7 +1051,7 @@ fn app_menu(m: &Menu, i: usize) {
             m.item(ID_OPEN, "Open…\tCtrl+O", false);
             m.sep();
             m.item(ID_SAVE, "Save\tCtrl+S", false);
-            m.item(ID_SAVE_AS, "Save As…\tCtrl+Shift+S", false);
+            m.item(ID_SAVE_AS, "Save As…\tShift+Ctrl+S", false);
             m.sep();
             m.item(ID_PRINT, "Print…\tCtrl+P", false);
             m.sep();
@@ -1001,39 +1095,17 @@ fn app_menu(m: &Menu, i: usize) {
     }
 }
 
-fn dock_settings_menu(cfg: &Config) -> Menu {
+fn hide_menu(cfg: &Config) -> Menu {
     let d = &cfg.dock;
-    let m = Menu::new();
-    m.item(ID_MAGNIFY, "Magnification", d.magnification > 1.01);
-    let size = Menu::new();
-    size.item(ID_SIZE_S, "Small", d.icon_size < 45.0);
-    size.item(ID_SIZE_M, "Medium", (45.0..58.0).contains(&d.icon_size));
-    size.item(ID_SIZE_L, "Large", d.icon_size >= 58.0);
-    m.sub("Size", size);
-    let style = Menu::new();
-    style.item(ID_STYLE_MAC, "macOS Tiles", d.icon_style != "native");
-    style.item(ID_STYLE_NATIVE, "Windows Icons", d.icon_style == "native");
-    m.sub("Icon Style", style);
-    let hide = Menu::new();
-    hide.item(ID_AUTOHIDE_SMART, "When a Window Overlaps (Smart)", d.autohide == "smart");
-    hide.item(ID_AUTOHIDE_ALWAYS, "Always", d.autohide == "always");
-    hide.item(ID_AUTOHIDE_NEVER, "Never (only full screen)", d.autohide == "never");
-    m.sub("Automatically Hide Dock", hide);
-    m.sep();
-    m.item(ID_LAUNCHPAD, "Show Launchpad", d.show_launchpad);
-    m.item(ID_RUNNING, "Show Running Apps", d.show_running_apps);
-    m.item(ID_CC_ICON, "Show Control Center", d.show_control_center);
-    m.item(ID_TRASH, "Show Recycle Bin", d.show_trash);
-    m.sep();
-    m.item(ID_HIDE_TASKBAR, "Hide Windows Taskbar", d.hide_taskbar);
-    if d.autohide == "never" {
-        m.item(ID_RESERVE, "Keep Windows Clear of Dock", d.reserve_space);
-    }
+    let mut m = Menu::new();
+    m.item(ID_AUTOHIDE_SMART, "When a Window Overlaps", d.autohide == "smart");
+    m.item(ID_AUTOHIDE_ALWAYS, "Always", d.autohide == "always");
+    m.item(ID_AUTOHIDE_NEVER, "Only in Full Screen", d.autohide == "never");
     m
 }
 
 fn widgets_menu(cfg: &Config) -> Menu {
-    let m = Menu::new();
+    let mut m = Menu::new();
     for (i, (kind, label)) in WIDGET_KINDS.iter().enumerate() {
         m.item(ID_WIDGET_KIND + i, label, cfg.widgets.iter().any(|w| w.kind == *kind));
     }
@@ -1041,36 +1113,12 @@ fn widgets_menu(cfg: &Config) -> Menu {
 }
 
 fn city_menu(cfg: &Config) -> Menu {
-    let m = Menu::new();
+    let mut m = Menu::new();
     for (i, (name, _, _)) in CITIES.iter().enumerate() {
-        m.item(ID_CITY + i, name, cfg.weather.city == *name);
+        m.item(ID_CITY + i, name, cfg.location.city == *name);
     }
     m.sep();
     m.item(ID_FAHRENHEIT, "Use Fahrenheit", cfg.weather.fahrenheit);
-    m
-}
-
-fn settings_menu(cfg: &Config) -> Menu {
-    let m = Menu::new();
-    m.sub("Dock", dock_settings_menu(cfg));
-    let mb = Menu::new();
-    mb.item(ID_MENUBAR, "Show Menu Bar", cfg.menubar.enabled);
-    mb.sep();
-    mb.item(ID_MB_BATTERY, "Show Battery Percentage", cfg.menubar.show_battery_percent);
-    mb.item(ID_MB_DATE, "Show Date", cfg.menubar.show_date);
-    mb.item(ID_MB_SECONDS, "Show Seconds", cfg.menubar.show_seconds);
-    mb.item(ID_MB_24H, "24-Hour Time", cfg.menubar.use_24h);
-    m.sub("Menu Bar", mb);
-    m.item(ID_ISLAND, "Dynamic Island", cfg.dock.dynamic_island);
-    let w = widgets_menu(cfg);
-    w.sep();
-    w.sub("Weather City", city_menu(cfg));
-    w.item(ID_RESET_WIDGETS, "Reset Widget Positions", false);
-    m.sub("Widgets", w);
-    m.sep();
-    m.item(ID_OPEN_ICONS, "Open Custom Icons Folder…", false);
-    m.item(ID_EDIT_CONFIG, "Edit Config File…", false);
-    m.item(ID_RELOAD_MACWIN, "Reload MacWin", false);
     m
 }
 
@@ -1091,13 +1139,17 @@ fn with_app(f: impl FnOnce(&mut App)) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE if !win::Surface::takes_focus(hwnd) => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
             with_app(|a| a.tick());
             return LRESULT(0);
         }
         WM_HOTKEY => {
             with_app(|a| a.hotkey(wp.0 as i32));
+            return LRESULT(0);
+        }
+        WM_KEYDOWN => {
+            with_app(|a| a.key(hwnd, VIRTUAL_KEY(wp.0 as u16)));
             return LRESULT(0);
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEMOVE => {
@@ -1114,6 +1166,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(i) = a.island.as_mut().filter(|i| i.surf.hwnd == hwnd) {
                     i.wheel(d);
                 }
+                if let Some(s) = a.settings.as_mut().filter(|s| s.surf.hwnd == hwnd) {
+                    s.wheel(d);
+                }
             });
             return LRESULT(0);
         }
@@ -1123,6 +1178,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.dock.drop_files(drop, &mut a.env);
                 a.run_actions();
             });
+            return LRESULT(0);
+        }
+        WM_CLOSE if win::Surface::takes_focus(hwnd) => {
+            // Alt+F4 on the settings window or an alert closes just that.
+            with_app(|a| a.key(hwnd, VK_ESCAPE));
             return LRESULT(0);
         }
         WM_CLOSE | WM_ENDSESSION => {
@@ -1145,78 +1205,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| a.relayout()),
+        // Theme switched in Windows Settings: react at once instead of at the next poll.
+        WM_SETTINGCHANGE if wp.0 == 0 => with_app(|a| a.last_slow = Instant::now() - Duration::from_secs(5)),
         WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => with_app(|a| a.relayout()),
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wp, lp)
-}
-
-/// Debug aid: render every surface in several states to PNG files and exit.
-fn snapshot(dir: &str) {
-    let _ = std::fs::create_dir_all(dir);
-    let host = win::Surface::create("MacWin Snapshot", 1.0, 1.0, 1.0, false, false);
-    let mut cfg = config::load();
-    cfg.dock.hide_taskbar = false;
-    let (sys, tx) = sys::spawn();
-    let _ = tx.send(Cmd::SetLocation(cfg.weather.latitude, cfg.weather.longitude));
-    let mut env = Env {
-        scr: util::screen(),
-        cfg: cfg.clone(),
-        dark: true,
-        sys: SysState::default(),
-        vol: audio::Audio::new().get(),
-        battery: util::battery(),
-        clock: util::clock(),
-        cursor: (-9999, -9999),
-        fullscreen: false,
-        cc_open: false,
-        actions: Vec::new(),
-        active_name: "Google Chrome".into(),
-        active_hwnd: HWND::default(),
-        stats: (0.0, 0.0, 0.0, 0.0),
-        mb_h: menubar::MB_H,
-        dock_bottom: 0,
-        backdrop: None,
-        bd_gen: 1,
-        fg_rect: None,
-    };
-    env.backdrop = glass::build(env.scr.mon).map(std::rc::Rc::new);
-    let mut cpu = util::CpuMeter::default();
-    cpu.sample();
-    std::thread::sleep(Duration::from_secs(3));
-    for _ in 0..30 {
-        if sys.lock().unwrap().weather.is_some() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    let (ram, used, total) = util::memory();
-    env.stats = (cpu.sample(), ram, used, total);
-    env.sys = sys.lock().unwrap().clone();
-    let save = |pm: &tiny_skia::Pixmap, name: &str| {
-        let _ = pm.save_png(format!("{dir}\\{name}.png"));
-    };
-    let mut dock = dock::Dock::new(cfg.clone(), &mut env);
-    let mut mb = menubar::MenuBar::new(&env);
-    let mut cc = control::Control::new(&env);
-    let mut island = island::Island::new(&env);
-    for dark in [true, false] {
-        let tag = if dark { "dark" } else { "light" };
-        env.dark = dark;
-        save(dock.snapshot(&env, None), &format!("dock_{tag}"));
-        save(dock.snapshot(&env, Some(3)), &format!("dock_hover_{tag}"));
-        save(mb.snapshot(&env), &format!("menubar_{tag}"));
-        save(cc.snapshot(&env), &format!("cc_{tag}"));
-        for (i, (kind, _)) in WIDGET_KINDS.iter().enumerate() {
-            let mut w = widgets::Widget::new(&env, i, &WidgetCfg { kind: kind.to_string(), x: 0.0, y: 0.0 });
-            save(w.snapshot(&env), &format!("widget_{kind}_{tag}"));
-        }
-    }
-    env.dark = true;
-    for m in 0..7u8 {
-        save(island.snapshot(&env, m), &format!("island_{m}"));
-    }
-    drop(host);
 }
 
 fn main() {
@@ -1240,7 +1234,8 @@ fn main() {
 
         if let Some(i) = args.iter().position(|a| a == "--snapshot") {
             let dir = args.get(i + 1).cloned().unwrap_or_else(|| ".".into());
-            snapshot(&dir);
+            let scale = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(1.5);
+            snapshot::run(&dir, scale);
             return;
         }
 

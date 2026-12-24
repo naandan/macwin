@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::appicons;
 use crate::config::{self, AppEntry, Config};
 use crate::gfx::*;
 use crate::glass;
@@ -19,10 +20,9 @@ use crate::win::Surface;
 use crate::{Action, Env, MenuKind};
 
 pub const PAD: f32 = 7.0;
-const GAP: f32 = 6.0;
 const SEP_W: f32 = 13.0;
 const LABEL_H: f32 = 46.0;
-pub const BOTTOM: f32 = 6.0;
+const FLOAT_GAP: f32 = 6.0;
 const ICON_PX: i32 = 192;
 
 /// Processes never shown as "running apps".
@@ -43,8 +43,8 @@ pub enum Kind {
 struct Item {
     kind: Kind,
     name: String,
-    icon: Option<Pixmap>,
-    /// Draw the icon on a squircle tile (Windows icons in "mac" style).
+    icon: Icon,
+    /// Squircle-shaped: gets a soft shadow and darkens when pressed.
     tile: bool,
     process: Option<String>,
     running: bool,
@@ -52,8 +52,8 @@ struct Item {
 }
 
 impl Item {
-    fn simple(kind: Kind, name: &str, icon: Option<Pixmap>) -> Item {
-        Item { kind, name: name.into(), icon, tile: false, process: None, running: false, launched: None }
+    fn simple(kind: Kind, name: &str, icon: Icon, tile: bool) -> Item {
+        Item { kind, name: name.into(), icon, tile, process: None, running: false, launched: None }
     }
 }
 
@@ -61,7 +61,7 @@ pub struct Dock {
     pub surf: Surface,
     cfg: Config,
     items: Vec<Item>,
-    icon_cache: HashMap<String, Option<Pixmap>>,
+    icon_cache: HashMap<String, (Icon, bool)>,
     running_extra: Vec<(String, String)>,
     windows: Vec<util::WinInfo>,
     ww: f32,
@@ -76,7 +76,6 @@ pub struct Dock {
     geo: Vec<(f32, f32, f32)>,
     panel: Rect,
     base_panel: Rect,
-    last_dark: bool,
     bottom: i32,
     s: f32,
     mon_left: i32,
@@ -87,6 +86,8 @@ pub struct Dock {
     drag: Option<Drag>,
     my: f32,
     bd_gen: u64,
+    /// Day shown on the calendar icon.
+    day: u16,
 }
 
 /// Dragging a pinned app to reorder it (or out of the Dock to remove it).
@@ -141,7 +142,6 @@ impl Dock {
             geo: Vec::new(),
             panel: Rect::default(),
             base_panel: Rect::default(),
-            last_dark: env.dark,
             bottom: env.dock_bottom,
             s: env.scr.s,
             mon_left: env.scr.mon.left,
@@ -152,6 +152,7 @@ impl Dock {
             drag: None,
             my: 0.0,
             bd_gen: env.bd_gen,
+            day: util::clock().day,
         };
         d.windows = util::app_windows();
         d.compute_running_extra();
@@ -161,12 +162,58 @@ impl Dock {
         d
     }
 
-    fn icon_for_path(&mut self, path: &str) -> Option<Pixmap> {
-        self.icon_cache.entry(path.to_string()).or_insert_with(|| util::load_icon(path, ICON_PX, false)).clone()
+    /// Icon of an app: our own artwork, else its Windows icon on a tile ("mac" style),
+    /// or the plain Windows icon ("native"). The flag tells whether it is a squircle.
+    fn icon_for(&mut self, name: &str, path: &str, process: Option<&str>) -> (Icon, bool) {
+        let mac = self.cfg.dock.icon_style != "native";
+        let make = || {
+            if let Some(i) = process.filter(|_| mac).and_then(appicons::for_process) {
+                return (i, true);
+            }
+            match util::load_icon(path, ICON_PX, false) {
+                Some(pm) if mac => (appicons::tile(&pm), true),
+                Some(pm) => (Icon::new(pm), false),
+                None => (appicons::letter(name), true),
+            }
+        };
+        self.icon_cache.entry(format!("{mac}|{path}")).or_insert_with(make).clone()
+    }
+
+    /// Adopt changed settings without recreating the window.
+    pub fn set_cfg(&mut self, cfg: Config, env: &Env) {
+        let rebuild = {
+            let (a, b) = (&self.cfg, &cfg);
+            a.apps != b.apps
+                || a.dock.icon_style != b.dock.icon_style
+                || a.dock.icons_dir != b.dock.icons_dir
+                || a.dock.show_launchpad != b.dock.show_launchpad
+                || a.dock.show_running_apps != b.dock.show_running_apps
+                || a.dock.show_control_center != b.dock.show_control_center
+                || a.dock.show_trash != b.dock.show_trash
+        };
+        self.cfg = cfg;
+        if rebuild {
+            self.drag = None;
+            self.pressed = None;
+            self.compute_running_extra();
+            self.build_items();
+        }
+        self.relayout(env);
+    }
+
+    fn gap(&self) -> f32 {
+        self.cfg.dock.spacing.clamp(0.0, 40.0)
+    }
+
+    /// Distance between the panel and the screen edge.
+    fn bottom_gap(&self) -> f32 {
+        if self.cfg.dock.style == "floating" { FLOAT_GAP } else { 0.0 }
     }
 
     fn build_items(&mut self) {
         let mac = self.cfg.dock.icon_style != "native";
+        let separator = || Item::simple(Kind::Sep, "", appicons::letter(""), false);
+        let launchpad = || Item::simple(Kind::Launchpad, "Launchpad", appicons::launchpad(), true);
         let cfg = self.cfg.clone();
         let mut items = Vec::new();
         for (i, a) in cfg.apps.iter().enumerate() {
@@ -181,26 +228,28 @@ impl Dock {
                     None
                 }
             });
-            let custom = custom_icon(&cfg, a, process.as_deref());
-            let tile = custom.is_none() && mac;
-            let icon = custom.or_else(|| self.icon_for_path(&a.path));
+            let (icon, tile) = match custom_icon(&cfg, a, process.as_deref()) {
+                Some(pm) => (Icon::new(pm), false),
+                None => self.icon_for(&a.name, &a.path, process.as_deref()),
+            };
             items.push(Item { kind: Kind::App(i), name: a.name.clone(), icon, tile, process, running: false, launched: None });
             if i == 0 && cfg.dock.show_launchpad {
-                items.push(Item::simple(Kind::Launchpad, "Launchpad", None));
+                items.push(launchpad());
             }
         }
         if cfg.apps.is_empty() && cfg.dock.show_launchpad {
-            items.push(Item::simple(Kind::Launchpad, "Launchpad", None));
+            items.push(launchpad());
         }
         if cfg.dock.show_running_apps && !self.running_extra.is_empty() {
-            items.push(Item::simple(Kind::Sep, "", None));
+            items.push(separator());
             for (exe, path) in self.running_extra.clone() {
-                let icon = self.icon_for_path(&path);
+                let name = util::app_display_name(&path);
+                let (icon, tile) = self.icon_for(&name, &path, Some(&exe));
                 items.push(Item {
                     kind: Kind::Running { path: path.clone() },
-                    name: util::app_display_name(&path),
+                    name,
                     icon,
-                    tile: mac,
+                    tile,
                     process: Some(exe),
                     running: true,
                     launched: None,
@@ -208,14 +257,15 @@ impl Dock {
             }
         }
         if cfg.dock.show_control_center || cfg.dock.show_trash {
-            items.push(Item::simple(Kind::Sep, "", None));
+            items.push(separator());
         }
         if cfg.dock.show_control_center {
-            items.push(Item::simple(Kind::Control, "Control Center", None));
+            items.push(Item::simple(Kind::Control, "Control Center", appicons::control_center(), true));
         }
         if cfg.dock.show_trash {
-            let icon = self.icon_for_path("::{645FF040-5081-101B-9F08-00AA002F954E}");
-            items.push(Item::simple(Kind::Trash, "Recycle Bin", icon));
+            let native = if mac { None } else { util::load_icon("::{645FF040-5081-101B-9F08-00AA002F954E}", ICON_PX, false) };
+            let icon = native.map_or_else(appicons::trash, Icon::new);
+            items.push(Item::simple(Kind::Trash, "Recycle Bin", icon, false));
         }
         // Keep running state across rebuilds.
         for it in &mut items {
@@ -235,7 +285,7 @@ impl Dock {
 
     /// Height (logical) the Dock needs reserved at the bottom of the screen.
     pub fn reserve_height(&self) -> f32 {
-        self.size() + 2.0 * PAD + BOTTOM + 4.0
+        self.size() + 2.0 * PAD + self.bottom_gap() + 4.0
     }
 
     pub fn relayout(&mut self, env: &Env) {
@@ -250,10 +300,13 @@ impl Dock {
         let s = self.s;
         let sz = self.size();
         let base: f32 = self.items.iter().map(|i| if i.kind == Kind::Sep { SEP_W } else { sz }).sum::<f32>()
-            + GAP * (self.items.len().saturating_sub(1)) as f32;
+            + self.gap() * (self.items.len().saturating_sub(1)) as f32;
         let extra_top = (sz * (self.mag() - 1.0)).max(sz * 0.6);
         self.ww = base + 2.0 * PAD + sz * (self.mag() - 1.0) * 2.6 + 60.0;
-        self.wh = LABEL_H + extra_top + sz + 2.0 * PAD + BOTTOM;
+        if self.cfg.dock.style == "full" {
+            self.ww = self.mon_w as f32 / s;
+        }
+        self.wh = LABEL_H + extra_top + sz + 2.0 * PAD + self.bottom_gap();
         self.surf.resize(self.ww, self.wh, s);
         self.surf.x = self.mon_left + (self.mon_w as f32 - self.ww * s) as i32 / 2;
         self.surf.y = self.bottom - (self.wh * s).ceil() as i32;
@@ -306,6 +359,13 @@ impl Dock {
 
     pub fn refresh_running(&mut self) {
         self.windows = util::app_windows();
+        let day = util::clock().day;
+        if day != self.day && self.drag.is_none() {
+            self.day = day;
+            self.icon_cache.clear();
+            self.build_items();
+            self.layout();
+        }
         if self.cfg.dock.show_running_apps {
             let before: Vec<String> = self.running_extra.iter().map(|(e, _)| e.clone()).collect();
             self.compute_running_extra();
@@ -326,17 +386,19 @@ impl Dock {
     }
 
     fn compute(&mut self) {
+        let gap = self.gap();
+        let bottom = self.bottom_gap();
         let sz = self.size();
         let mag = self.mag();
         let n = self.items.len();
         let base: Vec<f32> = self.items.iter().map(|i| if i.kind == Kind::Sep { SEP_W } else { sz }).collect();
-        let base_total: f32 = base.iter().sum::<f32>() + GAP * n.saturating_sub(1) as f32;
+        let base_total: f32 = base.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
         let mut x = (self.ww - base_total) / 2.0;
         let range = sz * 2.6;
         let mut sizes = Vec::with_capacity(n);
         for (i, b) in base.iter().enumerate() {
             let c = x + b / 2.0;
-            x += b + GAP;
+            x += b + gap;
             if self.items[i].kind == Kind::Sep {
                 sizes.push(*b);
                 continue;
@@ -345,12 +407,16 @@ impl Dock {
             let f = if d < range { (1.0 + (PI * d / range).cos()) / 2.0 } else { 0.0 };
             sizes.push(b * (1.0 + (mag - 1.0) * f * self.hover_t));
         }
-        let total: f32 = sizes.iter().sum::<f32>() + GAP * n.saturating_sub(1) as f32;
+        let total: f32 = sizes.iter().sum::<f32>() + gap * n.saturating_sub(1) as f32;
         let ph = sz + 2.0 * PAD;
-        let hide_off = (1.0 - self.show_t) * (ph + BOTTOM + 8.0);
-        let py = self.wh - BOTTOM - ph + hide_off;
+        let hide_off = (1.0 - self.show_t) * (ph + bottom + 8.0);
+        let py = self.wh - bottom - ph + hide_off;
         self.panel = Rect::new((self.ww - total) / 2.0 - PAD, py, total + 2.0 * PAD, ph);
         let mut x = self.panel.x + PAD;
+        if self.cfg.dock.style == "full" {
+            self.panel.x = 0.0;
+            self.panel.w = self.ww;
+        }
         self.geo.clear();
         let now = Instant::now();
         for (i, size) in sizes.iter().enumerate() {
@@ -362,7 +428,7 @@ impl Dock {
                 }
             }
             self.geo.push((x, y, *size));
-            x += size + GAP;
+            x += size + gap;
         }
     }
 
@@ -377,13 +443,14 @@ impl Dock {
     pub fn tick(&mut self, env: &mut Env, dt: f32) {
         let (lx, ly) = self.surf.local(env.cursor);
         let sz = self.size();
+        let bottom = self.bottom_gap();
         let inside = if self.hovering {
             let p = self.panel;
             let top = p.y - sz * (self.mag() - 1.0) * self.hover_t - 6.0;
-            lx >= p.x && lx <= p.x + p.w && ly >= top && ly <= p.y + p.h + BOTTOM
+            lx >= p.x && lx <= p.x + p.w && ly >= top && ly <= p.y + p.h + bottom
         } else {
             let p = self.base_panel;
-            lx >= p.x && lx <= p.x + p.w && ly >= p.y && ly <= p.y + p.h + BOTTOM
+            lx >= p.x && lx <= p.x + p.w && ly >= p.y && ly <= p.y + p.h + bottom
         };
         let visible = !self.hidden && self.auto_visible(env);
         let dragging = self.drag.as_ref().is_some_and(|d| d.active);
@@ -414,10 +481,6 @@ impl Dock {
                     it.launched = None;
                 }
             }
-        }
-        if env.dark != self.last_dark {
-            self.last_dark = env.dark;
-            self.dirty = true;
         }
         if self.dirty {
             self.dirty = false;
@@ -545,12 +608,13 @@ impl Dock {
         self.geo
             .iter()
             .enumerate()
-            .find(|(i, g)| self.items[*i].kind != Kind::Sep && self.mx >= g.0 - GAP / 2.0 && self.mx < g.0 + g.2 + GAP / 2.0)
+            .find(|(i, g)| self.items[*i].kind != Kind::Sep && self.mx >= g.0 - self.gap() / 2.0 && self.mx < g.0 + g.2 + self.gap() / 2.0)
             .map(|(i, _)| i)
     }
 
     fn paint(&mut self, env: &Env) {
-        let dark = true;
+        let dark = env.dark;
+        let th = theme(dark);
         let dragging = self.drag.as_ref().filter(|d| d.active).map(|d| d.idx);
         let hovered = if dragging.is_some() { None } else { self.hovered_index() };
         let pressed = self.pressed;
@@ -560,23 +624,35 @@ impl Dock {
         let cv = &mut self.surf.cv;
         cv.clear();
         let p = self.panel;
-        let r = 24.0f32.min(p.h / 2.0);
-        cv.shadow(p.x, p.y, p.w, p.h, r, 14.0, 0.22, 5.0);
-        glass::rrect(cv, env.backdrop.as_deref(), origin, p.x, p.y, p.w, p.h, r, dark, glass::Tint::Clear);
+        let r = self.cfg.dock.corner_radius.clamp(0.0, p.h / 2.0);
+        match self.cfg.dock.style.as_str() {
+            "attached" | "full" => {
+                let r = if self.cfg.dock.style == "full" { 0.0 } else { r };
+                cv.shadow(p.x, p.y, p.w, p.h + 20.0, r, 12.0, 0.18, 0.0);
+                if let Some(path) = corners_path(p.x, p.y, p.w, p.h + 1.0, [r, r, 0.0, 0.0]) {
+                    glass::fill(cv, &env.glass.dock, origin, &path, dark, 1.0);
+                }
+                // Light edge on top; the sides run off the screen.
+                if let Some(path) = corners_path(p.x + 0.5, p.y + 0.5, p.w - 1.0, p.h + 6.0, [r, r, 0.0, 0.0]) {
+                    cv.stroke(&path, 1.0, WHITE.alpha(if dark { 0.16 } else { 0.5 }));
+                }
+            }
+            _ => {
+                cv.shadow(p.x, p.y, p.w, p.h, r, 14.0, 0.22, 5.0);
+                glass::rrect(cv, &env.glass.dock, origin, p.x, p.y, p.w, p.h, r, dark);
+            }
+        }
 
         for (i, (it, &(x, y, sz))) in self.items.iter().zip(&self.geo).enumerate() {
             if dragging == Some(i) {
                 continue;
             }
-            let dim = if pressed == Some(i) { 0.6 } else { 1.0 };
             match &it.kind {
                 Kind::Sep => {
                     let c = if dark { WHITE.alpha(0.25) } else { BLACK.alpha(0.16) };
                     cv.rrect(x + SEP_W / 2.0 - 0.5, p.y + 10.0, 1.0, p.h - 20.0, 0.5, c);
                 }
-                Kind::Control => draw_cc_icon(cv, x, y, sz, dim),
-                Kind::Launchpad => draw_launchpad(cv, x, y, sz, dim),
-                _ => draw_app_icon(cv, it.icon.as_ref(), &it.name, it.tile, x, y, sz, dim),
+                _ => draw_icon(cv, it, x, y, sz, 1.0, pressed == Some(i)),
             }
             if it.running {
                 let c = if dark { WHITE.alpha(0.9) } else { BLACK.alpha(0.7) };
@@ -589,13 +665,13 @@ impl Dock {
             let it = &self.items[i];
             let sz = self.geo[i].2.max(self.cfg.dock.icon_size);
             let a = if drag_out { 0.55 } else { 1.0 };
-            draw_app_icon(cv, it.icon.as_ref(), &it.name, it.tile, mx - sz / 2.0, my - sz / 2.0, sz, a);
+            draw_icon(cv, it, mx - sz / 2.0, my - sz / 2.0, sz, a, false);
             if drag_out {
                 let txt = "Remove";
                 let tw = cv.measure(txt, 12.0, W::Semibold);
                 let (bx, by) = (mx - tw / 2.0 - 10.0, my - sz / 2.0 - 30.0);
-                glass::rrect(cv, env.backdrop.as_deref(), origin, bx, by, tw + 20.0, 22.0, 11.0, dark, glass::Tint::Regular);
-                cv.text(mx, by + 15.5, txt, 12.0, W::Semibold, if dark { WHITE } else { BLACK }, Align::Center);
+                glass::rrect(cv, &env.glass.menus, origin, bx, by, tw + 20.0, 22.0, 11.0, dark);
+                cv.text(mx, by + 15.5, txt, 12.0, W::Semibold, th.text, Align::Center);
             }
         }
 
@@ -603,23 +679,34 @@ impl Dock {
             let (x, y, sz) = self.geo[i];
             let name = self.items[i].name.clone();
             let tw = cv.measure(&name, 13.0, W::Regular);
-            let (bw, bh) = (tw + 24.0, 28.0);
+            let (bw, bh) = (tw + 24.0, 26.0);
             let bx = (x + sz / 2.0 - bw / 2.0).clamp(2.0, self.ww - bw - 2.0);
-            let by = y - bh - 12.0;
-            let fg = if dark { WHITE.alpha(0.95) } else { Rgba(24, 24, 26, 255) };
-            cv.shadow(bx, by, bw, bh, 14.0, 6.0, 0.2, 2.0);
-            glass::rrect(cv, env.backdrop.as_deref(), origin, bx, by, bw, bh, 14.0, dark, glass::Tint::Regular);
-            cv.text(bx + bw / 2.0, by + 18.5, &name, 13.0, W::Regular, fg, Align::Center);
+            let by = y - bh - 14.0;
+            cv.shadow(bx, by, bw, bh, 7.0, 6.0, 0.22, 2.0);
+            // Bubble with a small arrow pointing at the icon.
+            let ax = x + sz / 2.0;
+            let mut pb = tiny_skia::PathBuilder::new();
+            if let Some(body) = rrect_path(bx, by, bw, bh, 7.0) {
+                pb.push_path(&body);
+            }
+            pb.move_to(ax + 6.5, by + bh);
+            pb.line_to(ax, by + bh + 6.0);
+            pb.line_to(ax - 6.5, by + bh);
+            pb.close();
+            if let Some(path) = pb.finish() {
+                glass::fill(cv, &env.glass.menus, origin, &path, dark, 1.0);
+            }
+            cv.text(bx + bw / 2.0, by + 17.6, &name, 13.0, W::Regular, th.text, Align::Center);
         }
     }
 
     fn hit(&self, lx: f32, ly: f32) -> Option<usize> {
         self.geo.iter().enumerate().find_map(|(i, &(x, y, sz))| {
             let ok = self.items[i].kind != Kind::Sep
-                && lx >= x - GAP / 2.0
-                && lx < x + sz + GAP / 2.0
+                && lx >= x - self.gap() / 2.0
+                && lx < x + sz + self.gap() / 2.0
                 && ly >= y.min(self.panel.y)
-                && ly <= self.panel.y + self.panel.h + BOTTOM;
+                && ly <= self.panel.y + self.panel.h + self.bottom_gap();
             ok.then_some(i)
         })
     }
@@ -775,64 +862,15 @@ impl Dock {
     }
 }
 
-fn draw_app_icon(cv: &mut Canvas, icon: Option<&Pixmap>, name: &str, tile: bool, x: f32, y: f32, sz: f32, dim: f32) {
-    match icon {
-        Some(img) if tile => {
-            // Big Sur style: Windows icon centred on a light squircle.
-            cv.squircle_shadow(x, y, sz, sz, sz * 0.06, 0.28, sz * 0.02);
-            cv.squircle_vgrad(x, y, sz, sz, Rgba(255, 255, 255, 255).alpha(dim), Rgba(226, 228, 234, 255).alpha(dim));
-            cv.squircle_stroke(x + 0.4, y + 0.4, sz - 0.8, sz - 0.8, 0.8, BLACK.alpha(0.10 * dim));
-            let inner = sz * 0.68;
-            let o = (sz - inner) / 2.0;
-            cv.image(img, x + o, y + o, inner, inner, 0.0, dim);
-        }
-        Some(img) => cv.image(img, x, y, sz, sz, 0.0, dim),
-        None => {
-            cv.squircle_vgrad(x, y, sz, sz, Rgba(130, 140, 160, 255).alpha(dim), Rgba(74, 82, 100, 255).alpha(dim));
-            let letter: String = name.chars().take(1).collect();
-            cv.text(x + sz / 2.0, y + sz * 0.68, &letter, sz * 0.5, W::Semibold, WHITE.alpha(dim), Align::Center);
-        }
+fn draw_icon(cv: &mut Canvas, it: &Item, x: f32, y: f32, sz: f32, alpha: f32, pressed: bool) {
+    if it.tile {
+        cv.squircle_shadow(x, y, sz, sz, sz * 0.06, 0.28 * alpha, sz * 0.02);
     }
-}
-
-/// The Control Center glyph: two toggle switches on a grey squircle.
-fn draw_cc_icon(cv: &mut Canvas, x: f32, y: f32, sz: f32, dim: f32) {
-    cv.squircle_shadow(x, y, sz, sz, sz * 0.06, 0.28, sz * 0.02);
-    cv.squircle_vgrad(x, y, sz, sz, Rgba(142, 142, 150, 255).alpha(dim), Rgba(84, 84, 92, 255).alpha(dim));
-    let (pw, ph) = (sz * 0.56, sz * 0.2);
-    let px = x + (sz - pw) / 2.0;
-    let r = ph / 2.0;
-    let y1 = y + sz * 0.27;
-    let y2 = y + sz * 0.53;
-    cv.rrect(px, y1, pw, ph, r, WHITE.alpha(0.35 * dim));
-    cv.circle(px + r, y1 + r, r * 0.78, WHITE.alpha(dim));
-    cv.rrect(px, y2, pw, ph, r, WHITE.alpha(0.92 * dim));
-    cv.circle(px + pw - r, y2 + r, r * 0.78, Rgba(84, 84, 92, 255).alpha(dim));
-}
-
-/// Launchpad-style glyph: grid of colourful tiles on a dark squircle.
-fn draw_launchpad(cv: &mut Canvas, x: f32, y: f32, sz: f32, dim: f32) {
-    cv.squircle_shadow(x, y, sz, sz, sz * 0.06, 0.28, sz * 0.02);
-    cv.squircle_vgrad(x, y, sz, sz, Rgba(70, 72, 84, 255).alpha(dim), Rgba(30, 30, 38, 255).alpha(dim));
-    let colors = [
-        Rgba(255, 95, 87, 255),
-        Rgba(255, 189, 46, 255),
-        Rgba(40, 201, 64, 255),
-        Rgba(10, 132, 255, 255),
-        Rgba(191, 90, 242, 255),
-        Rgba(255, 55, 95, 255),
-        Rgba(100, 210, 255, 255),
-        Rgba(255, 159, 10, 255),
-        Rgba(48, 209, 88, 255),
-    ];
-    let cell = sz * 0.17;
-    let gap = sz * 0.07;
-    let total = 3.0 * cell + 2.0 * gap;
-    let ox = x + (sz - total) / 2.0;
-    let oy = y + (sz - total) / 2.0;
-    for (i, c) in colors.iter().enumerate() {
-        let cx = ox + (i % 3) as f32 * (cell + gap);
-        let cy = oy + (i / 3) as f32 * (cell + gap);
-        cv.rrect(cx, cy, cell, cell, cell * 0.28, c.alpha(dim));
+    cv.icon(&it.icon, x, y, sz, if pressed && !it.tile { alpha * 0.6 } else { alpha });
+    if pressed {
+        // macOS darkens the icon while the button is down.
+        if let Some(p) = squircle_path(x, y, sz, sz).filter(|_| it.tile) {
+            cv.fill(&p, BLACK.alpha(0.35));
+        }
     }
 }
