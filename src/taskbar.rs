@@ -109,6 +109,13 @@ pub fn visible_bottom_taskbar_top(mon_bottom: i32) -> Option<i32> {
     }
 }
 
+/// SHAppBarMessage to the real taskbar.
+fn appbar(msg: u32, d: &mut APPBARDATA) {
+    crate::tray::direct(|| unsafe {
+        SHAppBarMessage(msg, d);
+    });
+}
+
 pub struct AppBar {
     hwnd: HWND,
     edge: u32,
@@ -140,17 +147,17 @@ impl AppBar {
                 ..Default::default()
             };
             if !self.registered {
-                SHAppBarMessage(ABM_NEW, &mut abd);
+                appbar(ABM_NEW, &mut abd);
                 self.registered = true;
             }
             let h = rc.bottom - rc.top;
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            appbar(ABM_QUERYPOS, &mut abd);
             if self.edge == ABE_TOP {
                 abd.rc.bottom = abd.rc.top + h;
             } else {
                 abd.rc.top = abd.rc.bottom - h;
             }
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
+            appbar(ABM_SETPOS, &mut abd);
             self.rc = rc;
         }
     }
@@ -172,7 +179,7 @@ impl AppBar {
                 hWnd: self.hwnd,
                 ..Default::default()
             };
-            SHAppBarMessage(ABM_REMOVE, &mut abd);
+            appbar(ABM_REMOVE, &mut abd);
         }
         self.registered = false;
     }

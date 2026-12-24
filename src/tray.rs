@@ -4,7 +4,7 @@
 //! window of that class above the taskbar's: it notes the icons and passes every message on,
 //! so the Windows taskbar stays up to date and carries on alone when MacWin quits.
 
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use windows::core::*;
@@ -18,6 +18,9 @@ use crate::gfx::Icon;
 use crate::util;
 
 const CLASS: PCWSTR = w!("Shell_TrayWnd");
+
+/// Timer that asks for the icons.
+const ASK: usize = 2;
 
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;
@@ -59,6 +62,8 @@ pub enum Click {
 static LIST: OnceLock<Mutex<Vec<Item>>> = OnceLock::new();
 static GEN: AtomicU64 = AtomicU64::new(0);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// Our window steps aside while this is set.
+static ASIDE: AtomicBool = AtomicBool::new(false);
 
 fn list() -> std::sync::MutexGuard<'static, Vec<Item>> {
     LIST.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
@@ -223,6 +228,23 @@ pub fn taskbar() -> Option<HWND> {
     }
 }
 
+/// Talk to the real taskbar: Windows doesn't reserve screen space when we pass that request on.
+pub fn direct<T>(f: impl FnOnce() -> T) -> T {
+    let h = HWND(WINDOW.load(Ordering::SeqCst) as *mut _);
+    if h.0.is_null() {
+        return f();
+    }
+    let place = |after| unsafe {
+        let _ = SetWindowPos(h, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    };
+    ASIDE.store(true, Ordering::SeqCst);
+    place(HWND_BOTTOM);
+    let r = f();
+    place(HWND_TOPMOST);
+    ASIDE.store(false, Ordering::SeqCst);
+    r
+}
+
 fn load_icon(h: u32) -> Option<Icon> {
     util::icon_pixmap(HICON(h as i32 as isize as *mut _)).map(Icon::new)
 }
@@ -233,9 +255,15 @@ fn program(h: isize) -> String {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TIMER if wp.0 == ASK => {
+            let _ = KillTimer(hwnd, ASK);
+            // Running apps answer this by handing in their icon again.
+            let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+            return LRESULT(0);
+        }
         WM_TIMER => {
             // New messages go to the topmost window of the class.
-            if FindWindowW(CLASS, None).is_ok_and(|h| h != hwnd) {
+            if !ASIDE.load(Ordering::SeqCst) && FindWindowW(CLASS, None).is_ok_and(|h| h != hwnd) {
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             let mut v = list();
@@ -305,8 +333,8 @@ pub fn enable(on: bool) {
         }
         SetTimer(h, 1, 500, None);
         let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        // Running apps answer this by handing in their icon again.
-        let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        // Once MacWin has set up its bars, or the answers could miss us.
+        SetTimer(h, ASK, 1500, None);
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             DispatchMessageW(&m);
