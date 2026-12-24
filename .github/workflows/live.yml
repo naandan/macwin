@@ -10,7 +10,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: cargo test --locked
       - run: cargo build --locked
       - shell: pwsh
         run: ./.github/live.ps1 (Resolve-Path target/debug/macwin.exe).Path

@@ -56,12 +56,13 @@ pub fn hide() {
         if ORIGINAL_STATE.load(Ordering::SeqCst) < 0 {
             ORIGINAL_STATE.store(get_state(), Ordering::SeqCst);
         }
-        // Auto-hide frees the work area; if we die without cleanup the taskbar is only auto-hidden.
-        set_state(ABS_AUTOHIDE as isize);
     }
+    // Auto-hide frees the work area; if we die without cleanup the taskbar is only auto-hidden.
     for t in trays() {
         unsafe {
             if IsWindowVisible(t).as_bool() {
+                // Explorer restarted: its new taskbar takes up space again.
+                set_state(ABS_AUTOHIDE as isize);
                 let _ = ShowWindow(t, SW_HIDE);
             }
         }

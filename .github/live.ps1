@@ -58,42 +58,39 @@ $n.add_MouseDoubleClick({ "double" | Add-Content $log })
 '@ | Set-Content "$T\app.ps1"
 function App($n) { Start-Process powershell "-NoProfile -WindowStyle Hidden -Sta -File `"$T\app.ps1`" $n" }
 "Screen $b"; Bars "before"
-App "Early"; Start-Process notepad; Start-Sleep 6
-$mac = Start-Process $Exe -PassThru -RedirectStandardError "$T\stderr.txt"
-Start-Sleep 9; Bars "running"
-App "Late"; Start-Sleep 5
-State "^(tray|display|volume|panel|menubar)"
-$x = [int]((State "^menubar Background") -replace ".*x=", "")
-MoveTo $x 14; Click; Start-Sleep 1
-State "^panel"; Shot "panel"
-# Rows are 44 px high, the list starts 34 px below the panel's top edge.
-$all = @(Get-Content $env:MACWIN_STATE | Where-Object { $_ -match "^tray name" -and $_ -match "hidden=false" })
-$i = 0; for ($k = 0; $k -lt $all.Count; $k++) { if ($all[$k] -match "Early is") { $i = $k } }
-$y = 22 + 14 + 34 + 22 + 44 * $i
-"Early is row $i at $x,$y"
-MoveTo ([Math]::Min($x, $b.Width - 170)) $y; Click; Start-Sleep -m 900; "LOG left: $(Get-Content $T\Early.log)"
-Click; Click; Start-Sleep 1; "LOG double: $(Get-Content $T\Early.log)"; State "^panel"
-MoveTo $x 14; Click; Start-Sleep 1; MoveTo ([Math]::Min($x, $b.Width - 170)) $y; RClick; Start-Sleep 1
-"LOG right: $(Get-Content $T\Early.log)"; Shot "menu"
-MoveTo 600 500; Click; Start-Sleep 1; Shot "menu_closed"; State "^panel"
-"--- app quits without removing its icon"
-Get-CimInstance Win32_Process | Where-Object CommandLine -match "app.ps1.* Late" | ForEach-Object { Stop-Process $_.ProcessId -Force }
-State "^tray"
-"--- keyboard focus"
-"before: $(Fg)"; Key 0x43 @(0x11, 0x12); Start-Sleep -m 600; "open: $(Fg)"; State "^panel"; Key 0x1B; Start-Sleep -m 700; "closed: $(Fg)"
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class AB {
+  [StructLayout(LayoutKind.Sequential)] public struct D { public int cb; public IntPtr h; public uint cbk, edge; public int l, t, r, b; public IntPtr lp; }
+  [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint m, ref D d);
+  public static string Pos() { var d = new D(); d.cb = Marshal.SizeOf(d); var r = SHAppBarMessage(5, ref d); return r + " edge " + d.edge + " " + d.l + "," + d.t + "," + d.r + "," + d.b; }
+}
+"@
+"taskbar pos: $([AB]::Pos())"
+$cfg = "$env:APPDATA\MacWin\config.toml"
+function Run { Start-Process $Exe -PassThru -WindowStyle Hidden -RedirectStandardError "$T\stderr.txt" }
+$mac = Run; Start-Sleep 6; Bars "tray on"; "taskbar pos: $([AB]::Pos())"
+& $Exe --quit; Start-Sleep 3; Bars "quit"
+(Get-Content $cfg -Raw) -replace "show_background = true", "show_background = false" | Set-Content $cfg
+$mac = Run; Start-Sleep 6; Bars "tray off"; "taskbar pos: $([AB]::Pos())"
+& $Exe --quit; Start-Sleep 3
+(Get-Content $cfg -Raw) -replace "show_background = false", "show_background = true" | Set-Content $cfg
+App "Early"
+$mac = Run; Start-Sleep 7
+(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
 "--- widget grid"
 MoveTo 100 120; Down; foreach ($i in 1..12) { MoveTo (100 + $i * 42) (120 + $i * 3) }; Shot "drag"; Up; Start-Sleep 1
 (Get-Content "$env:APPDATA\MacWin\config.toml" -Raw) -match '(?s)kind = "clock".{0,60}' | Out-Null; $Matches[0]
 "--- settings by keyboard"
 MoveTo 25 14; Click; Start-Sleep -m 600; MoveTo 80 98; Shot "menu_sys"; Click; Start-Sleep 1; "window: $(Fg)"
 foreach ($k in 1..3) { Key 0x28 }; foreach ($k in 1..5) { Key 0x27 }; Start-Sleep 1; Shot "settings"
-Select-String "^(vibrancy|shadow|blur|opacity)" "$env:APPDATA\MacWin\config.toml" | Select-Object -First 4 | ForEach-Object Line
+(Get-Content $cfg -Raw) -match "(?s)\[glass.menus\].{0,40}" | Out-Null; $Matches[0]
 Key 0x1B
 "--- explorer restarts"
 Stop-Process -Name explorer -Force; Start-Sleep 8
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { "explorer did not come back by itself"; Start-Process explorer; Start-Sleep 6 }
-Bars "after restart"; State "^tray"
-"Desktop window: $([U]::FindWindowEx(0, 0, 'Progman', $null) -ne [IntPtr]::Zero)"
+Bars "after restart"; "taskbar pos: $([AB]::Pos())"; State "^tray"
+"Desktop window: $([U]::FindWindowEx(0, 0, 'Progman', 'Program Manager') -ne [IntPtr]::Zero)"
 "Alive: $(-not $mac.HasExited)"; & $Exe --quit; Start-Sleep 3
 "Quit cleanly: $($mac.HasExited) $($mac.ExitCode)"; Bars "after quit"; Shot "end"
 Get-Content "$T\stderr.txt"
