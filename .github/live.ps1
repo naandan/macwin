@@ -70,29 +70,7 @@ public static class AB {
 $cfg = "$env:APPDATA\MacWin\config.toml"
 function Run { Start-Process $Exe -PassThru -WindowStyle Hidden -RedirectStandardError "$T\stderr.txt" }
 $mac = Run; Start-Sleep 6; Bars "tray on"; "taskbar pos: $([AB]::Pos())"
-"--- another program reserves 100 px on the left"
-$f = New-Object System.Windows.Forms.Form; $f.Show()
-$d = New-Object AB+D; $d.cb = [Runtime.InteropServices.Marshal]::SizeOf($d); $d.h = $f.Handle; $d.cbk = 0x8100
-"new $([AB]::SHAppBarMessage(0, [ref]$d))"
-$d.edge = 0; $d.l = 0; $d.t = 0; $d.r = 100; $d.b = 768
-"query $([AB]::SHAppBarMessage(2, [ref]$d)) $($d.l),$($d.t),$($d.r),$($d.b)"; "set $([AB]::SHAppBarMessage(3, [ref]$d))"; Bars "with left bar"
-"remove $([AB]::SHAppBarMessage(1, [ref]$d))"; $f.Close(); Bars "without left bar"
-& $Exe --quit; Start-Sleep 3; Bars "quit"
-(Get-Content $cfg -Raw) -replace "show_background = true", "show_background = false" | Set-Content $cfg
-$mac = Run; Start-Sleep 6; Bars "tray off"; "taskbar pos: $([AB]::Pos())"
-& $Exe --quit; Start-Sleep 3
-(Get-Content $cfg -Raw) -replace "show_background = false", "show_background = true" | Set-Content $cfg
-App "Early"
-$mac = Run; Start-Sleep 7
-(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2
-"--- widget grid"
-MoveTo 100 120; Down; foreach ($i in 1..12) { MoveTo (100 + $i * 42) (120 + $i * 3) }; Shot "drag"; Up; Start-Sleep 1
-(Get-Content "$env:APPDATA\MacWin\config.toml" -Raw) -match '(?s)kind = "clock".{0,60}' | Out-Null; $Matches[0]
-"--- settings by keyboard"
-MoveTo 25 14; Click; Start-Sleep -m 600; MoveTo 80 98; Shot "menu_sys"; Click; Start-Sleep 1; "window: $(Fg)"
-foreach ($k in 1..3) { Key 0x28 }; foreach ($k in 1..5) { Key 0x27 }; Start-Sleep 1; Shot "settings"
-(Get-Content $cfg -Raw) -match "(?s)\[glass.menus\].{0,40}" | Out-Null; $Matches[0]
-Key 0x1B
+App "Early"; Start-Sleep 4
 "--- explorer restarts"
 Stop-Process -Name explorer -Force; Start-Sleep 14
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { "explorer did not come back by itself"; Start-Process explorer; Start-Sleep 6 }

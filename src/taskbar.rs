@@ -137,29 +137,27 @@ impl AppBar {
     }
 
     fn force_set(&mut self, rc: RECT) {
-        unsafe {
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                uCallbackMessage: APPBAR_MSG,
-                uEdge: self.edge,
-                rc,
-                ..Default::default()
-            };
-            if !self.registered {
-                appbar(ABM_NEW, &mut abd);
-                self.registered = true;
-            }
-            let h = rc.bottom - rc.top;
-            appbar(ABM_QUERYPOS, &mut abd);
-            if self.edge == ABE_TOP {
-                abd.rc.bottom = abd.rc.top + h;
-            } else {
-                abd.rc.top = abd.rc.bottom - h;
-            }
-            appbar(ABM_SETPOS, &mut abd);
-            self.rc = rc;
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uCallbackMessage: APPBAR_MSG,
+            uEdge: self.edge,
+            rc,
+            ..Default::default()
+        };
+        if !self.registered {
+            appbar(ABM_NEW, &mut abd);
+            self.registered = true;
         }
+        let h = rc.bottom - rc.top;
+        appbar(ABM_QUERYPOS, &mut abd);
+        if self.edge == ABE_TOP {
+            abd.rc.bottom = abd.rc.top + h;
+        } else {
+            abd.rc.top = abd.rc.bottom - h;
+        }
+        appbar(ABM_SETPOS, &mut abd);
+        self.rc = rc;
     }
 
     pub fn reapply(&mut self) {
@@ -169,18 +167,22 @@ impl AppBar {
         }
     }
 
+    /// Explorer restarted and knows nothing of us.
+    pub fn register_again(&mut self) {
+        self.registered = false;
+        self.force_set(self.rc);
+    }
+
     pub fn remove(&mut self) {
         if !self.registered {
             return;
         }
-        unsafe {
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                ..Default::default()
-            };
-            appbar(ABM_REMOVE, &mut abd);
-        }
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            ..Default::default()
+        };
+        appbar(ABM_REMOVE, &mut abd);
         self.registered = false;
     }
 

@@ -1751,6 +1751,12 @@ fn frame_clock(host: isize) {
     }
 }
 
+/// Sent to every window when Explorer has started its taskbar.
+fn taskbar_created() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE if !win::Surface::takes_focus(hwnd) => return LRESULT(MA_NOACTIVATE as isize),
@@ -1842,6 +1848,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
+        // Every window of ours gets this one: act once.
+        m if m == taskbar_created() => with_app(|a| {
+            if hwnd == a.host.hwnd {
+                a.mb_bar.iter_mut().chain(&mut a.dock_bar).for_each(|b| b.register_again());
+            }
+        }),
         WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| {
             a.relayout();
             if msg == WM_DISPLAYCHANGE {
