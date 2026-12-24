@@ -254,6 +254,18 @@ impl Notifications {
 
     pub fn state(&self) -> String {
         let mut s = format!("notifications access={:?} banners={} windows_banner_moved={}\n", self.access, self.banners.len(), self.moved.is_some());
+        unsafe {
+            let mut h = HWND::default();
+            while let Ok(x) = FindWindowExW(None, h, w!("Windows.UI.Core.CoreWindow"), None) {
+                if x.0.is_null() {
+                    break;
+                }
+                h = x;
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                s += &format!("notcore {:?} visible={} {:?} {:?}\n", util::window_title(h), IsWindowVisible(h).as_bool(), (r.left, r.top, r.right, r.bottom), util::window_process(h).map(|p| p.0));
+            }
+        }
         for n in &self.notes {
             s += &format!("note {:?} {:?} {:?} icon={}\n", n.app, n.title, n.aumid, n.icon.is_some());
         }
