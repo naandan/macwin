@@ -17,6 +17,7 @@ mod locpicker;
 mod menu;
 mod menubar;
 mod notify;
+mod pager;
 mod places;
 mod prayer;
 mod preview;
@@ -34,6 +35,7 @@ mod win;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -144,6 +146,9 @@ pub struct Env {
 
 struct App {
     cfg: Config,
+    /// Time between animation frames and time spent on each, for `state`.
+    pace: Vec<(Duration, Duration)>,
+    pace_at: Instant,
     env: Env,
     host: win::Surface,
     dock: dock::Dock,
@@ -186,6 +191,11 @@ const HK_DOCK: i32 = 3;
 const HK_SEARCH: i32 = 4;
 /// Posted to start dragging a file out: it runs a message loop of its own.
 const DRAG_OUT: u32 = WM_APP + 20;
+/// Time for the next frame.
+const FRAME: u32 = WM_APP + 22;
+/// A FRAME is still in the queue / the last one showed something new.
+static PENDING: AtomicBool = AtomicBool::new(false);
+static BUSY: AtomicBool = AtomicBool::new(false);
 /// Menu command from a second `macwin.exe`.
 const REMOTE: u32 = WM_APP + 21;
 
@@ -223,6 +233,8 @@ impl App {
         let notify = notify::Notifications::new(&env);
         let mut app = App {
             cfg,
+            pace: Vec::new(),
+            pace_at: Instant::now(),
             env,
             host,
             dock,
@@ -647,7 +659,7 @@ impl App {
     }
 
     /// What is going on, as text: for the live test and bug reports (MACWIN_STATE=<file>).
-    fn state(&self) -> String {
+    fn state(&mut self) -> String {
         let a = self.env.apps.get();
         let mut s = format!(
             "apps={} icons={} system={} weather={} foreground={:?}\n",
@@ -657,6 +669,16 @@ impl App {
             self.env.sys.weather.as_ref().map_or(0, |w| w.hours.len()),
             util::window_title(util::foreground()),
         );
+        // While something moved: frames, time between them and time spent on each, in ms.
+        let pace = std::mem::take(&mut self.pace);
+        if !pace.is_empty() {
+            let part = |f: fn(&(Duration, Duration)) -> Duration| {
+                let mut v: Vec<f32> = pace.iter().map(|x| f(x).as_secs_f32() * 1000.0).collect();
+                v.sort_by(f32::total_cmp);
+                format!("median {:.1} p95 {:.1} worst {:.1}", v[v.len() / 2], v[v.len() * 95 / 100], v[v.len() - 1])
+            };
+            s += &format!("pace frames={} gap {} work {}\n", pace.len(), part(|x| x.0), part(|x| x.1));
+        }
         s += &self.dock.state();
         s += &self.notify.state();
         if let Some(p) = &self.preview {
@@ -1549,9 +1571,46 @@ fn with_app(f: impl FnOnce(&mut App)) {
     });
 }
 
+/// Ticks in step with the screen while something moves (WM_TIMER is too coarse and irregular
+/// for that), and about 60 times a second otherwise.
+fn frame_clock(host: isize) {
+    let mut last = Instant::now();
+    loop {
+        let t = Instant::now();
+        let ok = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.is_ok();
+        if !ok || t.elapsed() < Duration::from_millis(1) {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        let min = if BUSY.load(Ordering::Relaxed) { 7 } else { 14 };
+        if last.elapsed() < Duration::from_millis(min) || PENDING.swap(true, Ordering::AcqRel) {
+            continue;
+        }
+        last = Instant::now();
+        if unsafe { PostMessageW(HWND(host as *mut _), FRAME, WPARAM(0), LPARAM(0)) }.is_err() {
+            PENDING.store(false, Ordering::Release);
+        }
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE if !win::Surface::takes_focus(hwnd) => return LRESULT(MA_NOACTIVATE as isize),
+        FRAME => {
+            let n = win::PRESENTS.load(Ordering::Relaxed);
+            let t = Instant::now();
+            with_app(|a| a.tick());
+            let shown = win::PRESENTS.load(Ordering::Relaxed) != n;
+            if BUSY.swap(shown, Ordering::Relaxed) && shown {
+                with_app(|a| {
+                    if a.pace.len() < 1000 {
+                        a.pace.push((t - a.pace_at, t.elapsed()));
+                    }
+                });
+            }
+            with_app(|a| a.pace_at = t);
+            PENDING.store(false, Ordering::Release);
+            return LRESULT(0);
+        }
         WM_TIMER => {
             with_app(|a| a.tick());
             return LRESULT(0);
@@ -1677,7 +1736,10 @@ fn main() {
         let host = win::Surface::create("MacWin Host", 1.0, 1.0, 1.0, false, false);
         let host_hwnd = host.hwnd;
         let app = App::new(host);
-        SetTimer(host_hwnd, 1, 15, None);
+        // The timer only covers for the frame clock.
+        SetTimer(host_hwnd, 1, 250, None);
+        let host_id = host_hwnd.0 as isize;
+        std::thread::spawn(move || frame_clock(host_id));
         let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
         let _ = RegisterHotKey(host_hwnd, HK_CC, mods, b'C' as u32);
         let _ = RegisterHotKey(host_hwnd, HK_QUIT, mods, b'Q' as u32);

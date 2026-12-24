@@ -74,7 +74,7 @@ cargo build --release
 .\target\release\macwin.exe
 ```
 
-GitHub Actions (`.github/workflows/build.yml`) membuat `macwin.exe` untuk x64 dan ARM64 di setiap push; unduh dari halaman Actions bagian *Artifacts*. Push tag seperti `v0.3.0` untuk menerbitkan Release otomatis.
+GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v0.3.0` mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
 
 Catatan: build ini tidak ditandatangani, jadi Smart App Control di Windows 11 harus dalam keadaan mati.
 

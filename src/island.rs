@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::gfx::*;
 use crate::hello;
+use crate::pager::Pager;
 use crate::prayer;
 use crate::symbols::Sym;
 use crate::sys::{Cmd, Media};
@@ -148,12 +149,9 @@ pub struct Island {
     last_key: String,
     top: f32,
     ch: f32,
-    page: usize,
-    page_pos: Spring,
-    /// (start x, current dx, swiping)
-    drag: Option<(f32, f32, bool)>,
-    wheel_acc: i32,
-    last_flip: Instant,
+    pager: Pager,
+    /// Where the button went down, and whether it became a swipe.
+    drag: Option<(f32, bool)>,
     attached: bool,
     hello: Option<Instant>,
     toast: Option<Toast>,
@@ -193,11 +191,8 @@ impl Island {
             last_key: String::new(),
             top: 8.0,
             ch: 34.0,
-            page: 0,
-            page_pos: Spring::new(0.0),
+            pager: Pager::new(PAGES.len()),
             drag: None,
-            wheel_acc: 0,
-            last_flip: Instant::now(),
             attached: true,
             hello: None,
             toast: None,
@@ -343,8 +338,7 @@ impl Island {
     }
 
     fn go(&mut self, p: Page) {
-        self.page = PAGES.iter().position(|x| x.0 == p).unwrap_or(0);
-        self.last_flip = Instant::now();
+        self.pager.go(PAGES.iter().position(|x| x.0 == p).unwrap_or(0));
         self.last_key.clear();
     }
 
@@ -381,12 +375,6 @@ impl Island {
             Mode::Toast => (300.0, 46.0),
             Mode::Expanded => (440.0, 206.0),
         }
-    }
-
-    fn flip(&mut self, dir: i32) {
-        let n = PAGES.len() as i32;
-        self.page = (self.page as i32 + dir).clamp(0, n - 1) as usize;
-        self.last_flip = Instant::now();
     }
 
     pub fn tick(&mut self, env: &mut Env, dt: f32) {
@@ -427,7 +415,7 @@ impl Island {
                 } else {
                     Page::Home
                 });
-                self.page_pos = Spring::new(self.page as f32);
+                self.pager.jump(self.pager.page);
             }
         } else {
             self.hover_since = None;
@@ -460,13 +448,13 @@ impl Island {
         let (tw, th) = self.target(env);
         let mut moving = self.w.step(tw, dt, 230.0, 21.0);
         moving |= self.h.step(th, dt, 260.0, 24.0);
-        moving |= self.page_pos.step(self.page as f32, dt, 260.0, 30.0);
+        moving |= self.pager.step(dt);
         moving |= approach(&mut self.show_t, if env.fullscreen { 0.0 } else { 1.0 }, dt, 12.0);
         let playing = media.as_ref().is_some_and(|m| m.playing);
         if playing {
             self.phase += dt;
         }
-        let on_music = PAGES[self.page].0 == Page::Music;
+        let on_music = PAGES[self.pager.page].0 == Page::Music;
         let animate_eq = playing && (self.mode != Mode::Expanded || on_music);
         // Hand-over between two pieces of live info.
         let clock = self.clock.elapsed().as_secs_f32();
@@ -486,7 +474,7 @@ impl Island {
             self.volume.1,
             self.pressed,
             env.sys.weather,
-            self.drag.map(|d| d.1 as i32),
+            self.pager.page,
             env.stats.0 * 100.0,
             env.stats.1 * 100.0,
             self.hover,
@@ -528,8 +516,7 @@ impl Island {
         if mode == 11 {
             self.hello = Instant::now().checked_sub(Duration::from_secs_f32(HELLO_DELAY + HELLO_DRAW));
         } else if (3..=10).contains(&mode) {
-            self.page = (mode - 3) as usize;
-            self.page_pos = Spring::new(self.page as f32);
+            self.pager.jump((mode - 3) as usize);
         }
         self.volume = (0.6, false);
         self.phase = 1.3;
@@ -655,8 +642,8 @@ impl Island {
             }
             Mode::Expanded => {
                 // Pages are drawn on a separate layer and clipped to the pill.
-                let pos = self.page_pos.x - self.drag.map_or(0.0, |d| d.1) / p.w;
-                let settled = (pos - self.page as f32).abs() < 0.02;
+                let pos = self.pager.pos;
+                let settled = self.pager.settled();
                 let pc = &mut self.pages_cv;
                 pc.clear();
                 let content_h = p.h - 26.0;
@@ -678,7 +665,7 @@ impl Island {
                         Page::Calendar => page_calendar(pc, env, pr),
                         Page::System => page_system(pc, env, pr),
                     }
-                    if settled && i == self.page {
+                    if settled && i == self.pager.page {
                         self.hits.extend(hits);
                     }
                 }
@@ -689,7 +676,7 @@ impl Island {
                 let dx0 = p.x + p.w / 2.0 - (PAGES.len() as f32 - 1.0) * step / 2.0;
                 for (i, (_, sym)) in PAGES.iter().enumerate() {
                     let x = dx0 + i as f32 * step;
-                    let on = i == self.page;
+                    let on = i == self.pager.page;
                     if on {
                         cv.rrect(x - 13.0, dy - 9.5, 26.0, 19.0, 9.5, WHITE.alpha(0.17 * a));
                     }
@@ -705,12 +692,7 @@ impl Island {
         if self.mode != Mode::Expanded {
             return;
         }
-        self.wheel_acc += delta;
-        if self.wheel_acc.abs() >= 120 && self.last_flip.elapsed() > Duration::from_millis(300) {
-            self.flip(if self.wheel_acc < 0 { 1 } else { -1 });
-            self.wheel_acc = 0;
-            self.last_key.clear();
-        }
+        self.pager.wheel(delta);
     }
 
     fn seek_at(&self, lx: f32) -> Option<f32> {
@@ -735,7 +717,7 @@ impl Island {
                     if hit == Some(Hit::Seek) {
                         self.seeking = self.seek_at(lx);
                     } else {
-                        self.drag = Some((lx, 0.0, false));
+                        self.drag = Some((lx, false));
                     }
                     unsafe {
                         SetCapture(self.surf.hwnd);
@@ -745,7 +727,7 @@ impl Island {
             WM_MOUSEMOVE => {
                 if self.seeking.is_some() {
                     self.seeking = self.seek_at(lx);
-                } else if let (Some((start, ..)), Some(Hit::File(i))) = (self.drag, self.pressed) {
+                } else if let (Some((start, _)), Some(Hit::File(i))) = (self.drag, self.pressed) {
                     // Pull a file out instead of turning the page.
                     if (lx - start).abs() > 6.0 || hit != self.pressed {
                         self.drag = None;
@@ -757,15 +739,15 @@ impl Island {
                             env.actions.push(Action::DragOut(f.path.clone()));
                         }
                     }
-                } else if let Some((start, _, swiping)) = self.drag {
-                    let dx = lx - start;
-                    let sw = swiping || dx.abs() > 8.0;
-                    if sw {
+                } else if let Some((start, swiping)) = self.drag {
+                    let w = self.w.x.max(1.0);
+                    if swiping {
+                        self.pager.drag_to(lx / w);
+                    } else if (lx - start).abs() > 6.0 {
                         self.pressed = None;
+                        self.drag = Some((start, true));
+                        self.pager.grab(lx / w);
                     }
-                    // Rubber-band at the ends.
-                    let at_end = (self.page == 0 && dx > 0.0) || (self.page == PAGES.len() - 1 && dx < 0.0);
-                    self.drag = Some((start, if at_end { dx * 0.3 } else { dx }, sw));
                 }
             }
             WM_LBUTTONUP => {
@@ -778,15 +760,8 @@ impl Island {
                     self.pressed = None;
                     return;
                 }
-                if let Some((_, dx, true)) = drag {
-                    // Continue smoothly from where the content was released.
-                    let w = self.w.x.max(1.0);
-                    self.page_pos.x -= dx / w;
-                    if dx < -60.0 {
-                        self.flip(1);
-                    } else if dx > 60.0 {
-                        self.flip(-1);
-                    }
+                if let Some((_, true)) = drag {
+                    self.pager.release();
                 } else if hit.is_some() && hit == self.pressed {
                     match hit.unwrap() {
                         Hit::Prev => env.actions.push(Action::Sys(Cmd::Prev)),

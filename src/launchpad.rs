@@ -12,6 +12,7 @@ use crate::apps::{self, AppInfo};
 use crate::config::LaunchpadCfg;
 use crate::gfx::*;
 use crate::glass;
+use crate::pager::Pager;
 use crate::symbols::Sym;
 use crate::textfield::TextField;
 use crate::util;
@@ -45,8 +46,13 @@ pub struct Launchpad {
     list: Vec<AppInfo>,
     gen: u64,
     cfg: LaunchpadCfg,
-    page: usize,
-    pos: Spring,
+    pager: Pager,
+    /// Drawn pages: (page, what it shows, picture).
+    cache: Vec<(usize, String, Canvas)>,
+    /// Bumped when the list changes.
+    rev: u32,
+    /// Icons on their way to a new cell: distance left to go.
+    shifts: HashMap<String, (f32, f32)>,
     sel: Option<usize>,
     hits: Vec<(Rect, Hit)>,
     pressed: Option<Hit>,
@@ -58,7 +64,6 @@ pub struct Launchpad {
     t: f32,
     closing: bool,
     start: Instant,
-    last_flip: Instant,
     w: f32,
     h: f32,
     bd_gen: u64,
@@ -105,8 +110,10 @@ impl Launchpad {
             list: Vec::new(),
             gen: 0,
             cfg: env.cfg.launchpad.clone(),
-            page: 0,
-            pos: Spring::new(0.0),
+            pager: Pager::new(1),
+            cache: Vec::new(),
+            rev: 0,
+            shifts: HashMap::new(),
             sel: None,
             hits: Vec::new(),
             pressed: None,
@@ -117,7 +124,6 @@ impl Launchpad {
             t: 0.0,
             closing: false,
             start: Instant::now(),
-            last_flip: Instant::now(),
             w,
             h,
             bd_gen: env.bd_gen,
@@ -144,7 +150,9 @@ impl Launchpad {
         self.gen = env.apps.gen();
         self.cfg = env.cfg.launchpad.clone();
         self.list = arrange(env.apps.get(), &self.cfg, &env.used, &self.field.text);
-        self.page = self.page.min(self.pages() - 1);
+        self.pager.set_len(self.pages());
+        self.rev += 1;
+        self.shifts.clear();
         self.key.clear();
     }
 
@@ -174,11 +182,6 @@ impl Launchpad {
         Rect::new((self.w - gw) / 2.0 + (i % COLS) as f32 * cw, top + (i / COLS) as f32 * ch, cw, ch)
     }
 
-    fn flip(&mut self, d: i32) {
-        self.page = (self.page as i32 + d).clamp(0, self.pages() as i32 - 1) as usize;
-        self.last_flip = Instant::now();
-    }
-
     pub fn tick(&mut self, env: &mut Env, dt: f32) -> bool {
         // Something else took the focus.
         if self.start.elapsed().as_millis() > 500 && util::foreground() != self.surf.hwnd {
@@ -196,19 +199,31 @@ impl Launchpad {
         if self.gen != env.apps.gen() || (self.cfg != env.cfg.launchpad && self.drag.is_none()) {
             self.refill(env);
         }
-        moving |= self.pos.step(self.page as f32, dt, 210.0, 27.0);
+        moving |= self.pager.step(dt);
+        if !self.shifts.is_empty() {
+            self.shifts.retain(|_, d| {
+                let k = (-16.0 * dt).exp();
+                *d = (d.0 * k, d.1 * k);
+                d.0.abs() + d.1.abs() > 0.4
+            });
+            self.rev += 1;
+            moving = true;
+        }
         let (lx, ly) = self.surf.local(env.cursor);
         self.hover = self.hit(lx, ly);
         self.drag_tick();
         let blink = self.start.elapsed().as_millis() / 530 % 2 == 0;
         let key = format!("{}{:?}{:?}{:?}{}{:?}", self.field.text, self.sel, self.hover, self.pressed, blink, self.drag.as_ref().map(|d| d.at));
         if key != self.key || moving {
-            let fading = key == self.key && (self.pos.x - self.page as f32).abs() < 0.001 && self.t > 0.3;
             self.key = key;
-            if !fading {
-                self.paint(blink);
+            self.show(blink);
+        } else {
+            // Nothing to do: get the neighbours ready, so turning a page starts at once.
+            let p = self.pager.page;
+            let next = [p + 1, p.wrapping_sub(1)].into_iter().find(|&n| n < self.pages() && !self.cache.iter().any(|c| c.0 == n && c.1 == self.page_key(n)));
+            if let Some(n) = next.filter(|_| self.t > 0.99) {
+                self.draw_page(n);
             }
-            self.surf.present(self.t, 0);
         }
         true
     }
@@ -225,18 +240,30 @@ impl Launchpad {
             d.edge = None;
         } else if d.edge.get_or_insert_with(Instant::now).elapsed().as_millis() > 500 {
             d.edge = None;
-            self.flip(dir);
+            self.pager.flip(dir);
             return;
         }
         let from = d.from;
-        if (self.pos.x - self.page as f32).abs() > 0.05 {
+        if (self.pager.pos - self.pager.page as f32).abs() > 0.02 {
             return;
         }
-        let first = self.page * PER;
+        let first = self.pager.page * PER;
         let to = (first..(first + PER).min(self.list.len())).find(|&i| self.cell(i).contains(x, y));
         if let Some(to) = to.filter(|t| *t != from) {
+            // The icons in between make room.
+            let (lo, hi) = (from.min(to), from.max(to));
+            let old: Vec<(String, usize)> = (lo..=hi).filter(|i| *i != from).map(|i| (self.list[i].id.clone(), i)).collect();
             let a = self.list.remove(from);
             self.list.insert(to, a);
+            for (id, i) in old {
+                let new = if to > from { i - 1 } else { i + 1 };
+                if new / PER == i / PER {
+                    let (a, b) = (self.cell(i), self.cell(new));
+                    let d = self.shifts.entry(id).or_default();
+                    *d = (d.0 + a.x - b.x, d.1 + a.y - b.y);
+                }
+            }
+            self.rev += 1;
             if let Some(d) = &mut self.drag {
                 d.from = to;
             }
@@ -245,7 +272,14 @@ impl Launchpad {
 
     pub fn snapshot(&mut self) -> &Pixmap {
         self.paint(true);
-        &self.surf.cv.pm
+        let p = self.pager.page;
+        self.draw_page(p);
+        if let Some(c) = self.cache.iter().find(|c| c.0 == p) {
+            for l in [&c.2.pm, &self.surf.cv.pm] {
+                self.bg.draw_pixmap(0, 0, l.as_ref(), &Default::default(), Default::default(), None);
+            }
+        }
+        &self.bg
     }
 
     fn hit(&self, lx: f32, ly: f32) -> Option<Hit> {
@@ -260,8 +294,7 @@ impl Launchpad {
     }
 
     fn searched(&mut self, env: &Env) {
-        self.page = 0;
-        self.pos = Spring::new(0.0);
+        self.pager.jump(0);
         self.refill(env);
         self.sel = (!self.field.text.trim().is_empty() && !self.list.is_empty()).then_some(0);
         self.start = Instant::now();
@@ -277,10 +310,10 @@ impl Launchpad {
         let last = self.list.len().saturating_sub(1);
         let step = |s: &mut Self, d: i32| {
             s.sel = Some(match s.sel {
-                None => s.page * PER,
+                None => s.pager.page * PER,
                 Some(i) => (i as i32 + d).clamp(0, last as i32) as usize,
             });
-            s.page = s.sel.unwrap() / PER;
+            s.pager.go(s.sel.unwrap() / PER);
         };
         match k {
             VK_ESCAPE if self.field.text.is_empty() => self.closing = true,
@@ -297,8 +330,8 @@ impl Launchpad {
             VK_RIGHT => step(self, 1),
             VK_UP => step(self, -(COLS as i32)),
             VK_DOWN => step(self, COLS as i32),
-            VK_PRIOR => self.flip(-1),
-            VK_NEXT => self.flip(1),
+            VK_PRIOR => self.pager.flip(-1),
+            VK_NEXT => self.pager.flip(1),
             k => {
                 if self.field.key(k) {
                     self.searched(env);
@@ -308,9 +341,7 @@ impl Launchpad {
     }
 
     pub fn wheel(&mut self, delta: i32) {
-        if self.last_flip.elapsed().as_millis() > 260 {
-            self.flip(if delta < 0 { 1 } else { -1 });
-        }
+        self.pager.wheel(delta);
     }
 
     pub fn mouse(&mut self, env: &mut Env, msg: u32, lx: f32, ly: f32) {
@@ -321,12 +352,17 @@ impl Launchpad {
                 self.armed = hit.is_none();
                 if let Some(Hit::App(i)) = hit {
                     self.drag = Some(Drag { from: i, down: (lx, ly), at: (lx, ly), active: false, edge: None });
-                    unsafe {
-                        SetCapture(self.surf.hwnd);
-                    }
+                }
+                if hit.is_none() {
+                    // Empty space: swipe between pages.
+                    self.pager.grab(lx / self.w);
+                }
+                unsafe {
+                    SetCapture(self.surf.hwnd);
                 }
             }
             WM_MOUSEMOVE => {
+                self.pager.drag_to(lx / self.w);
                 let searching = !self.field.text.trim().is_empty();
                 if let Some(d) = &mut self.drag {
                     d.at = (lx, ly);
@@ -341,6 +377,7 @@ impl Launchpad {
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                let swiped = self.pager.release() * self.w > 6.0;
                 match self.drag.take().filter(|d| d.active) {
                     Some(d) if ly > self.h - 100.0 => {
                         // Dropped on the Dock.
@@ -358,8 +395,8 @@ impl Launchpad {
                     }
                     None => match hit {
                         Some(Hit::App(i)) if self.pressed == hit => self.open(env, i),
-                        Some(Hit::Page(p)) => self.page = p,
-                        None if self.armed => self.closing = true,
+                        Some(Hit::Page(p)) => self.pager.go(p),
+                        None if self.armed && !swiped => self.closing = true,
                         _ => {}
                     },
                 }
@@ -378,13 +415,81 @@ impl Launchpad {
         }
     }
 
+    /// Everything that changes how page `n` looks.
+    fn page_key(&self, n: usize) -> String {
+        let on = |i: Option<usize>| i.filter(|i| i / PER == n);
+        let pressed = match self.pressed {
+            Some(Hit::App(i)) => Some(i),
+            _ => None,
+        };
+        let dragged = self.drag.as_ref().filter(|d| d.active).map(|d| d.from);
+        format!("{}{:?}{:?}{:?}", self.rev, on(self.sel), on(pressed), on(dragged))
+    }
+
+    /// Draw page `n` into the cache, unless it is there already.
+    fn draw_page(&mut self, n: usize) {
+        let key = self.page_key(n);
+        let old = self.cache.iter().position(|c| c.0 == n);
+        if old.is_some_and(|i| self.cache[i].1 == key) {
+            return;
+        }
+        // Reuse a picture: this page's old one, else the page furthest away.
+        let mut cv = match old {
+            Some(i) => self.cache.remove(i).2,
+            None if self.cache.len() >= 3 => {
+                let far = (0..self.cache.len()).max_by_key(|&i| self.cache[i].0.abs_diff(n)).unwrap();
+                self.cache.remove(far).2
+            }
+            None => Canvas::new(self.w, self.h, self.surf.cv.s),
+        };
+        cv.clear();
+        let sz = self.icon_size();
+        let dragged = self.drag.as_ref().filter(|d| d.active).map(|d| d.from);
+        for (i, a) in self.list.iter().enumerate().skip(n * PER).take(PER) {
+            if dragged == Some(i) {
+                continue;
+            }
+            let c = self.cell(i);
+            let (dx, dy) = self.shifts.get(&a.id).copied().unwrap_or_default();
+            let (cx, y) = (c.x + c.w / 2.0 + dx, c.y + (c.h - sz - 24.0) / 2.0 + dy);
+            if self.sel == Some(i) {
+                cv.rrect(cx - sz / 2.0 - 10.0, y - 8.0, sz + 20.0, sz + 40.0, 14.0, WHITE.alpha(0.17));
+            }
+            app_icon(&mut cv, a, cx - sz / 2.0, y, sz, self.pressed == Some(Hit::App(i)));
+            let name = cv.elide(&a.name, 12.5, W::Regular, c.w - 14.0);
+            cv.text(cx, y + sz + 21.0, &name, 12.5, W::Regular, BLACK.alpha(0.35), Align::Center);
+            cv.text(cx, y + sz + 20.0, &name, 12.5, W::Regular, WHITE, Align::Center);
+        }
+        self.cache.push((n, key, cv));
+    }
+
+    fn show(&mut self, blink: bool) {
+        self.paint(blink);
+        let first = self.pager.pos.floor().max(0.0) as usize;
+        let pages: Vec<usize> = [first, first + 1].into_iter().filter(|&n| n < self.pages() && (n as f32 - self.pager.pos).abs() < 1.0).collect();
+        for &n in &pages {
+            self.draw_page(n);
+        }
+        let w = self.surf.cv.pm.width() as f32;
+        let layers: Vec<(&Pixmap, i32)> = self
+            .cache
+            .iter()
+            .filter(|c| pages.contains(&c.0))
+            .map(|c| (&c.2.pm, ((c.0 as f32 - self.pager.pos) * w).round() as i32))
+            .collect();
+        self.surf.present_layers(&self.bg, &layers, self.t);
+    }
+
+    /// What stays put while pages slide: search field, dots and the dragged icon.
     fn paint(&mut self, blink: bool) {
         let sz = self.icon_size();
         let (w, h) = (self.w, self.h);
         let mut hits = Vec::new();
-        let cells: Vec<Rect> = (0..PER).map(|i| self.cell(i)).collect();
+        let page = self.pager.page;
+        let cells: Vec<(usize, Rect)> =
+            if self.pager.settled() { (page * PER..((page + 1) * PER).min(self.list.len())).map(|i| (i, self.cell(i))).collect() } else { vec![] };
         let cv = &mut self.surf.cv;
-        cv.pm.data_mut().copy_from_slice(self.bg.data());
+        cv.clear();
 
         // Search field
         let f = Rect::new(w / 2.0 - 130.0, 46.0, 260.0, 32.0);
@@ -393,29 +498,13 @@ impl Launchpad {
         cv.sym(f.x + 17.0, f.y + 16.0, Sym::Search, 14.0, WHITE.alpha(0.7));
         self.field.paint(cv, f.x + 31.0, f.y + 21.0, f.w - 44.0, 13.5, "Search", WHITE, WHITE.alpha(0.6), blink);
         hits.push((f, Hit::Field));
-
-        let dragged = self.drag.as_ref().filter(|d| d.active).map(|d| (d.from, d.at));
-        for (i, a) in self.list.iter().enumerate() {
-            let off = ((i / PER) as f32 - self.pos.x) * w;
-            if off.abs() >= w || dragged.is_some_and(|d| d.0 == i) {
-                continue;
-            }
-            let c = cells[i % PER];
-            let (cx, y) = (c.x + c.w / 2.0 + off, c.y + (c.h - sz - 24.0) / 2.0);
-            if self.sel == Some(i) {
-                cv.rrect(cx - sz / 2.0 - 10.0, y - 8.0, sz + 20.0, sz + 40.0, 14.0, WHITE.alpha(0.17));
-            }
-            app_icon(cv, a, cx - sz / 2.0, y, sz, self.pressed == Some(Hit::App(i)));
-            let name = cv.elide(&a.name, 12.5, W::Regular, c.w - 14.0);
-            cv.text(cx, y + sz + 21.0, &name, 12.5, W::Regular, BLACK.alpha(0.35), Align::Center);
-            cv.text(cx, y + sz + 20.0, &name, 12.5, W::Regular, WHITE, Align::Center);
-            if off.abs() < 1.0 {
-                hits.push((Rect::new(cx - sz / 2.0 - 8.0, y - 6.0, sz + 16.0, sz + 32.0), Hit::App(i)));
-            }
+        for (i, c) in cells {
+            let (cx, y) = (c.x + c.w / 2.0, c.y + (c.h - sz - 24.0) / 2.0);
+            hits.push((Rect::new(cx - sz / 2.0 - 8.0, y - 6.0, sz + 16.0, sz + 32.0), Hit::App(i)));
         }
-        if let Some((i, (x, y))) = dragged {
+        if let Some(d) = self.drag.as_ref().filter(|d| d.active) {
             let s2 = sz * 1.12;
-            app_icon(cv, &self.list[i], x - s2 / 2.0, y - s2 / 2.0, s2, false);
+            app_icon(cv, &self.list[d.from], d.at.0 - s2 / 2.0, d.at.1 - s2 / 2.0, s2, false);
         }
         if self.list.is_empty() {
             let t = if self.field.text.trim().is_empty() { "Reading your apps…" } else { "No Results" };
@@ -425,7 +514,9 @@ impl Launchpad {
         if n > 1 {
             for p in 0..n {
                 let x = w / 2.0 + (p as f32 - (n - 1) as f32 / 2.0) * 18.0;
-                cv.circle(x, h - 118.0, 3.6, WHITE.alpha(if p == self.page { 0.95 } else { 0.35 }));
+                // The highlight glides along with the pages.
+                let near = (1.0 - (p as f32 - self.pager.pos).abs()).clamp(0.0, 1.0);
+                cv.circle(x, h - 118.0, 3.6, WHITE.alpha(0.35 + 0.6 * near));
                 hits.push((Rect::new(x - 9.0, h - 128.0, 18.0, 20.0), Hit::Page(p)));
             }
         }
