@@ -1,6 +1,6 @@
 name: Release
 
-# Only when a version tag is pushed: git tag v0.3.1 && git push origin v0.3.1
+# Only when a version tag is pushed: git tag v1.0.0 && git push origin v1.0.0
 on:
   push:
     tags: ["v*"]
@@ -50,10 +50,17 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/macwin.exe", README.md, LICENSE, THIRD-PARTY-LICENSES.txt, assets/fonts/Inter-LICENSE.txt dist
           Compress-Archive dist/* "MacWin-${{ matrix.name }}.zip"
 
+      # For Partner Center only: unsigned, so it can't be installed directly.
+      - name: Package for the Microsoft Store
+        shell: pwsh
+        run: packaging/pack.ps1 -Exe dist/macwin.exe -Arch ${{ matrix.name }} -Out store-only-MacWin-${{ matrix.name }}.msix
+
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.name }}
-          path: MacWin-${{ matrix.name }}.zip
+          path: |
+            MacWin-${{ matrix.name }}.zip
+            store-only-MacWin-${{ matrix.name }}.msix
           if-no-files-found: error
           retention-days: 1
 
@@ -73,4 +80,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum MacWin-*.zip > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" MacWin-*.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "MacWin $GITHUB_REF_NAME" --generate-notes
+          shopt -s nullglob
+          gh release create "$GITHUB_REF_NAME" MacWin-*.zip store-only-*.msix SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --title "MacWin $GITHUB_REF_NAME" --generate-notes

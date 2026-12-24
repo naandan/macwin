@@ -927,10 +927,16 @@ pub fn empty_recycle_bin() {
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
 pub fn autostart() -> bool {
+    if crate::store::packaged() {
+        return crate::store::autostart();
+    }
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, w!("MacWin"), RRF_RT_REG_SZ, None, None, None).is_ok() }
 }
 
 pub fn set_autostart(on: bool) {
+    if crate::store::packaged() {
+        return crate::store::set_autostart(on);
+    }
     unsafe {
         if on {
             let Ok(exe) = std::env::current_exe() else { return };

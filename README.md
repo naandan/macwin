@@ -71,6 +71,7 @@ macwin.exe                    # jalankan
 macwin.exe --quit             # tutup instance yang berjalan dengan rapi
 macwin.exe --launchpad        # buka Launchpad
 macwin.exe --search           # buka Search
+macwin.exe --login on|off     # Open at login
 macwin.exe --restore-taskbar  # darurat: munculkan lagi taskbar Windows
 macwin.exe --snapshot <dir> [skala]  # render semua komponen ke PNG dengan data contoh
 ```
@@ -85,7 +86,7 @@ cargo build --release
 .\target\release\macwin.exe
 ```
 
-GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v0.3.1` (harus sama dengan versi di `Cargo.toml`) mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
+GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`), dan push tag seperti `v1.0.0` (harus sama dengan versi di `Cargo.toml`) mem-build `macwin.exe` untuk x64 dan ARM64 lalu menerbitkan Release (`release.yml`). Push biasa tidak menjalankan apa-apa.
 
 ## Struktur kode
 
@@ -105,6 +106,8 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 - `src/gfx.rs`: rendering `tiny-skia` dan teks `fontdue`
 - `src/sys.rs`: thread latar untuk media, radio, kecerahan, cuaca
 - `src/wmi.rs`, `src/http.rs`: kecerahan layar, unduh cuaca
+- `src/store.rs`: penyesuaian untuk versi Microsoft Store (MSIX)
+- `packaging/`: paket MSIX, dan teks untuk Store
 - `src/audio.rs`, `src/util.rs`, `src/config.rs`
 
 ## Batasan
