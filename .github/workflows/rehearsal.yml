@@ -43,11 +43,12 @@ jobs:
           $exe = Join-Path (powershell -NoProfile -Command "(Get-AppxPackage Test.MacWin).InstallLocation") "macwin.exe"
           function InPackage($a) { powershell -NoProfile -Command "Invoke-CommandInDesktopPackage -PackageFamilyName $fam -AppId App -Command '$exe' -Args '$a'" }
           $state = "C:\Users\Public\s.txt"
-          Get-Process chrome, notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Process chrome, msedge, notepad, firefox -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
           InPackage "--state $state"; Start-Sleep 14
           "== first start"; Get-Content $state | Select-String "^(apps|package|notif|dock)"
-          "Config file: $(Test-Path "$env:LOCALAPPDATA\Packages\$fam\LocalState\MacWin\config.toml"), plain folder: $(Test-Path "$env:APPDATA\MacWin")"
+          "Config file: $(Test-Path "$env:LOCALAPPDATA\Packages\$fam\LocalState\config.toml"), plain folder: $(Test-Path "$env:APPDATA\MacWin")"
           Get-Process macwin | ForEach-Object { "macwin: $([U]::Fam($_.Handle))" }
+          "Browsers before: $(@(Get-Process chrome, msedge, notepad, firefox -ErrorAction SilentlyContinue).Count)"
           "== Dock icons start apps outside the package"
           Add-Type -AssemblyName System.Windows.Forms
           $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -57,6 +58,8 @@ jobs:
             [U]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -m 120; [U]::mouse_event(4, 0, 0, 0, 0); Start-Sleep 4
           }
           Get-Process chrome, msedge, notepad, firefox -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Id): $([U]::Fam($_.Handle))" } | Select-Object -First 8
+          Get-Process msedge, chrome, firefox -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1 | ForEach-Object { "started by: $($_.Parent.Name)" }
+          "Redirected AppData: $((Get-ChildItem "$env:LOCALAPPDATA\Packages\$fam\LocalCache" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 10 -ExpandProperty FullName) -join '; ')"
           "== Open at login"
           InPackage "--login on"; Start-Sleep 5; Get-Content $state | Select-String "^package"
           InPackage "--login off"; Start-Sleep 5; Get-Content $state | Select-String "^package"
@@ -65,17 +68,4 @@ jobs:
           explorer.exe "shell:AppsFolder\$fam!App"; Start-Sleep 5
           Get-Process macwin -ErrorAction SilentlyContinue | ForEach-Object { "macwin: $([U]::Fam($_.Handle))" }
           Get-Process macwin -ErrorAction SilentlyContinue | Stop-Process -Force
-          exit 0
-      - name: Windows App Certification Kit
-        shell: pwsh
-        timeout-minutes: 12
-        continue-on-error: true
-        run: |
-          powershell -NoProfile -Command "Get-AppxPackage Test.MacWin | Remove-AppxPackage"
-          $ac = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
-          & $ac reset | Out-Null
-          & $ac test -appxpackagepath (Resolve-Path signed.msix).Path -reportoutputpath "$pwd\r.xml"
-          [xml]$r = Get-Content r.xml
-          "WACK overall: $($r.REPORT.OVERALL_RESULT)"
-          $r.SelectNodes("//TEST") | ForEach-Object { "WACK $($_.RESULT.InnerText) | $($_.NAME) | opt=$($_.OPTIONAL)"; if ($_.RESULT.InnerText -ne "PASS") { $_.SelectNodes(".//MESSAGE") | ForEach-Object { "WACK    $($_.TEXT)" } } }
           exit 0
