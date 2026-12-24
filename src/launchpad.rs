@@ -152,6 +152,10 @@ impl Launchpad {
         self.list.len().div_ceil(PER).max(1)
     }
 
+    pub fn state(&self) -> String {
+        format!("launchpad shown={} pages={} names={:?}\n", self.list.len(), self.pages(), self.list.iter().map(|a| &a.name).collect::<Vec<_>>())
+    }
+
     pub fn close(&mut self) {
         self.closing = true;
     }

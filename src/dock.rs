@@ -520,6 +520,17 @@ impl Dock {
         self.update_badges();
     }
 
+    pub fn state(&self) -> String {
+        let mut s = String::new();
+        for (i, it) in self.items.iter().enumerate().filter(|x| x.1.key.is_some()) {
+            s += &format!("dock {:?} key={} windows={} badge={}\n", it.name, it.key.as_deref().unwrap_or(""), self.item_windows(i).len(), it.badge.is_some());
+        }
+        for (w, k) in self.windows.iter().zip(&self.keys) {
+            s += &format!("window {:?} exe={} aumid={:?} inst={:?} relaunch={:?} key={k}\n", util::window_title(w.hwnd), w.exe, w.aumid, w.inst, w.relaunch.as_ref().map(|r| (&r.aumid, &r.command)));
+        }
+        s
+    }
+
     /// Item the mouse has rested on: (index, centre x, top of the icon), physical pixels.
     pub fn resting(&self, secs: f32) -> Option<(usize, i32, i32)> {
         let (i, t) = self.rest?;

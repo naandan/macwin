@@ -185,6 +185,10 @@ impl Preview {
         self.key.clear();
     }
 
+    pub fn state(&self) -> String {
+        self.cards.iter().map(|c| format!("preview {:?} live={:?} shown={}\n", c.title, c.thumb.as_ref().map(|t| t.size), self.shown)).collect()
+    }
+
     pub fn close(&mut self) {
         self.closing = true;
     }

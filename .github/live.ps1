@@ -21,8 +21,11 @@ function Shot($n) {
   $g = [System.Drawing.Graphics]::FromImage($bmp)
   $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$Out\$n.png"); $g.Dispose(); $bmp.Dispose()
+  "=== $n"
+  Get-Content $env:MACWIN_STATE -ErrorAction SilentlyContinue | Where-Object { $n -notmatch "06_dock" -or $_ -match "^preview" }
 }
-function Move($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; [U]::mouse_event(1, 1, 0, 0, 0) }
+$env:MACWIN_STATE = "$env:TEMP\macwin-state.txt"
+function MoveTo($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; [U]::mouse_event(1, 1, 0, 0, 0) }
 function Click { [U]::mouse_event(2, 0, 0, 0, 0); Start-Sleep -m 90; [U]::mouse_event(4, 0, 0, 0, 0) }
 function Key($k, $mod = 0) {
   if ($mod) { [U]::keybd_event($mod, 0, 0, 0) }
@@ -48,23 +51,23 @@ foreach ($p in "Default", "Profile 1") {
 Start-Process notepad; Start-Sleep 2
 $mac = Start-Process $Exe -PassThru -RedirectStandardError "$Out\stderr.txt"
 $cx = [int]($b.Width / 2)
-Move $cx 400
+MoveTo $cx 400
 Start-Sleep -m 2600; Shot "01_hello"
 Start-Sleep 6; Shot "02_desktop"
-Move $cx 8; Start-Sleep -m 1500; Shot "03_notch"
-Move $cx 400; Start-Sleep 1
+MoveTo $cx 8; Start-Sleep -m 1500; Shot "03_notch"
+MoveTo $cx 400; Start-Sleep 1
 Key 0x20 0x11; Start-Sleep 1
 foreach ($c in "CHR".ToCharArray()) { Key ([byte]$c); Start-Sleep -m 120 }
-Start-Sleep 1; Shot "04_search"
+Start-Sleep 2; Shot "04_search"
 Key 0x1B; Start-Sleep -m 400; Key 0x1B; Start-Sleep 1
 Toast "Hello from Windows" "A real toast, shown by MacWin"
 foreach ($i in 1..4) { Start-Sleep -m 700; Shot "05_toast_$i" }
 # Rest on every Dock icon.
 $y = $b.Height - 30
-for ($x = $cx - 300; $x -le $cx + 300; $x += 40) { Move $x $y; Start-Sleep -m 900; Shot "06_dock_$x" }
-Move $cx 400; Start-Sleep 1
-Move ($b.Width - 40) 10; Click; Start-Sleep 1; Shot "07_notification_center"
-Move 60 500; Click; Start-Sleep 1
+for ($x = $cx - 300; $x -le $cx + 300; $x += 48) { MoveTo $x $y; Start-Sleep -m 1700; Shot "06_dock_$x" }
+MoveTo $cx 400; Start-Sleep 1
+MoveTo ($b.Width - 40) 10; Click; Start-Sleep 1; Shot "07_notification_center"
+MoveTo 60 500; Click; Start-Sleep 1
 & $Exe --launchpad; Start-Sleep 3; Shot "08_launchpad"
 Key 0x1B; Start-Sleep 1; Shot "09_after"
 Copy-Item "$env:APPDATA\MacWin\config.toml" $Out -ErrorAction SilentlyContinue

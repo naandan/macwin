@@ -249,6 +249,14 @@ impl Notifications {
         self.ckey.clear();
     }
 
+    pub fn state(&self) -> String {
+        let mut s = format!("notifications access={:?} banners={} windows_banner_moved={}\n", self.access, self.banners.len(), self.moved.is_some());
+        for n in &self.notes {
+            s += &format!("note {:?} {:?} {:?} icon={}\n", n.app, n.title, n.aumid, n.icon.is_some());
+        }
+        s
+    }
+
     pub fn toggle(&mut self) {
         self.open = !self.open;
         self.scroll = 0.0;

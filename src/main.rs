@@ -509,6 +509,9 @@ impl App {
             self.env.stats = (self.cpu.sample(), ram, used, total);
             self.dock.refresh_running();
             self.migrate_pins();
+            if let Ok(p) = std::env::var("MACWIN_STATE") {
+                let _ = std::fs::write(p, self.state());
+            }
             if self.cfg.dock.hide_taskbar {
                 taskbar::hide(); // re-hide if Explorer restarted or showed it
             }
@@ -641,6 +644,31 @@ impl App {
         if c != self.cfg {
             self.apply(c, true);
         }
+    }
+
+    /// What is going on, as text: for the live test and bug reports (MACWIN_STATE=<file>).
+    fn state(&self) -> String {
+        let a = self.env.apps.get();
+        let mut s = format!(
+            "apps={} icons={} system={} weather={} foreground={:?}\n",
+            a.len(),
+            a.iter().filter(|x| x.icon.is_some()).count(),
+            a.iter().filter(|x| x.system).count(),
+            self.env.sys.weather.as_ref().map_or(0, |w| w.hours.len()),
+            util::window_title(util::foreground()),
+        );
+        s += &self.dock.state();
+        s += &self.notify.state();
+        if let Some(p) = &self.preview {
+            s += &p.state();
+        }
+        if let Some(l) = &self.launchpad {
+            s += &l.state();
+        }
+        if let Some(l) = &self.spotlight {
+            s += &l.state();
+        }
+        s
     }
 
     fn char(&mut self, hwnd: HWND, c: char) {

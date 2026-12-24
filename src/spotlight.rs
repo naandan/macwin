@@ -173,6 +173,11 @@ impl Spotlight {
         }
     }
 
+    pub fn state(&self) -> String {
+        let r: Vec<(&str, &str)> = self.rows.iter().map(|r| (r.group, r.title.as_str())).collect();
+        format!("search {:?} -> {r:?}\n", self.field.text)
+    }
+
     pub fn close(&mut self) {
         self.closing = true;
     }
