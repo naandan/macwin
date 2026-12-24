@@ -22,7 +22,13 @@ function Shot($n) {
   $g.CopyFromScreen(0, 0, 0, 0, $bmp.Size)
   $bmp.Save("$Out\$n.png"); $g.Dispose(); $bmp.Dispose()
   "=== $n"
-  Get-Content $env:MACWIN_STATE -ErrorAction SilentlyContinue | Where-Object { $n -notmatch "06_dock" -or $_ -match "^preview" }
+  Get-Content $env:MACWIN_STATE -ErrorAction SilentlyContinue | Where-Object { $n -match "02|04|08" -or $_ -match "^(preview|not)" }
+}
+# This throwaway machine has nobody to answer the notification permission.
+$store = "Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\userNotificationListener"
+foreach ($k in "HKLM:\$store", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
+  New-Item -Force $k | Out-Null
+  Set-ItemProperty $k Value Allow
 }
 $env:MACWIN_STATE = "$env:TEMP\macwin-state.txt"
 function MoveTo($x, $y) { [U]::SetCursorPos($x, $y) | Out-Null; [U]::mouse_event(1, 1, 0, 0, 0) }

@@ -124,6 +124,9 @@ fn worker(st: Arc<Mutex<Shared>>, rx: Receiver<Cmd>) {
             asked = Instant::now();
             let l = UserNotificationListener::Current();
             let r = l.as_ref().ok().and_then(|l| l.RequestAccessAsync().ok()?.get().ok());
+            if std::env::var("MACWIN_STATE").is_ok() {
+                eprintln!("notification access: {r:?} {:?}", l.as_ref().err());
+            }
             let access = if r == Some(UserNotificationListenerAccessStatus::Allowed) { Access::Allowed } else { Access::Denied };
             listener = l.ok().filter(|_| access == Access::Allowed);
             let mut s = st.lock().unwrap();
