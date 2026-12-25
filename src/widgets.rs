@@ -187,7 +187,6 @@ impl Widget {
         }
     }
 
-    #[cfg(debug_assertions)]
     pub fn sample(&mut self, text: &str, photo: Arc<Pixmap>) {
         self.text = text.into();
         self.photo = Some(photo);

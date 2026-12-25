@@ -134,7 +134,6 @@ impl Rates {
         });
     }
 
-    #[cfg(any(test, debug_assertions))]
     pub fn sample() -> Rates {
         let rates = [("USD", 1.0), ("IDR", 16_350.0), ("EUR", 0.85)].map(|(c, v)| (c.to_string(), v)).into_iter().collect();
         Rates(Arc::new(Mutex::new(State { rates, asked: Some(Instant::now()) })))
