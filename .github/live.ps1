@@ -50,6 +50,8 @@ public static class V {
   [StructLayout(LayoutKind.Sequential)] public struct P { public int x, y; }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
@@ -59,12 +61,12 @@ public static class V {
   // How long was something else than a widget seen at the spot?
   public static void Watch(int x, int y) {
     stop = false; th = new Thread(() => {
-      var w = Stopwatch.StartNew(); double gone = -1, total = 0, worst = 0; int gaps = 0; string who = ""; var ids = new HashSet<IntPtr>(); int n = 0;
+      var w = Stopwatch.StartNew(); double gone = -1, total = 0, worst = 0; int gaps = 0; string who = "", lastc = ""; var ids = new HashSet<IntPtr>(); int n = 0;
       while (!stop) { n++;
         var h = WindowFromPoint(new P { x = x, y = y }); var s = new StringBuilder(80); GetWindowText(h, s, 80);
         double t = w.Elapsed.TotalMilliseconds;
-        if (s.ToString() == "MacWin Widget") { ids.Add(h); if (gone >= 0) { total += t - gone; worst = Math.Max(worst, t - gone); gone = -1; } }
-        else if (gone < 0) { gone = t; gaps++; who = s.ToString(); }
+        if (s.ToString() == "MacWin Widget") { ids.Add(h); if (gone >= 0) { who += "@" + gone.ToString("0") + "+" + (t - gone).ToString("0") + " "; total += t - gone; worst = Math.Max(worst, t - gone); gone = -1; } }
+        else { if (gone < 0) { gone = t; gaps++; lastc = ""; } var c = new StringBuilder(80); GetClassName(GetAncestor(h, 2), c, 80); if (c.ToString() != lastc) { lastc = c.ToString(); who += lastc + "[" + s + "]" + t.ToString("0") + " "; } }
         Thread.Sleep(1); }
       if (gone >= 0) { total += w.Elapsed.TotalMilliseconds - gone; who += " (still)"; }
       res = "gaps=" + gaps + " total=" + total.ToString("0") + "ms worst=" + worst.ToString("0") + "ms windows=" + ids.Count + " samples=" + n + " last=" + who; });
@@ -75,8 +77,8 @@ public static class V {
 "@
 function Sheet($n) { "SHEET $n"; [Convert]::ToBase64String([IO.File]::ReadAllBytes("$T\$n.jpg"), "InsertLineBreaks"); "END" }
 function Burst($n) {
-  $l = @(foreach ($i in 1..12) { New-Object System.Drawing.Bitmap 1024, 768 }); $t = [Diagnostics.Stopwatch]::StartNew(); $at = @()
-  foreach ($x in $l) { $g = [System.Drawing.Graphics]::FromImage($x); $g.CopyFromScreen(0, 0, 0, 0, $x.Size); $g.Dispose(); $at += $t.ElapsedMilliseconds; Start-Sleep -m 5 }
+  $l = @(foreach ($i in 1..12) { New-Object System.Drawing.Bitmap 1024, 768 }); $sw = [Diagnostics.Stopwatch]::StartNew(); $at = @()
+  foreach ($x in $l) { $g = [System.Drawing.Graphics]::FromImage($x); $g.CopyFromScreen(0, 0, 0, 0, $x.Size); $g.Dispose(); $at += $sw.ElapsedMilliseconds; Start-Sleep -m 5 }
   $o = New-Object System.Drawing.Bitmap 2048, 1152; $g = [System.Drawing.Graphics]::FromImage($o)
   foreach ($i in 0..11) { $g.DrawImage($l[$i], ($i % 4) * 512, [Math]::Floor($i / 4) * 384, 512, 384) }
   $g.Dispose(); $o.Save("$T\$n.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg); "at $at"; Sheet $n
@@ -85,8 +87,9 @@ function Blinks($name, $exe) {
   $p = Start-Process $exe -PassThru -RedirectStandardError "$T\err_$name.txt"; Start-Sleep 9
   $h = [V]::FindWindow("MacWinLayer", "MacWin Host")
   [V]::Watch(100, 100); Start-Sleep 5; "$name idle       : $([V]::Stop())"
-  [V]::Watch(100, 100); foreach ($i in 1..4) { Key 0x44 @(0x5B); Start-Sleep -m 1800 }; "$name show desktop: $([V]::Stop())"
-  [V]::Watch(100, 100); foreach ($i in 1..3) { [V]::PostMessage($h, 0x8000 + 21, 213, 0) | Out-Null; Start-Sleep 2 }; "$name rebuild    : $([V]::Stop())"
+  [V]::Watch(100, 100); foreach ($i in 1..4) { "key" | Out-Null; Key 0x44 @(0x5B); Start-Sleep -m 1800 }; "$name show desktop: $([V]::Stop())"
+MoveTo 25 14; Click; Start-Sleep -m 700; MoveTo 80 98; Click; Start-Sleep 2; MoveTo 208 300; Click; Start-Sleep 1; MoveTo 829 214
+  [V]::Watch(100, 100); foreach ($i in 1..4) { Click; Start-Sleep -m 1500 }; "$name notch on/off  : $([V]::Stop())"; if ($name -eq "new") { Shot "toggle" }; Key 0x1B
   $p
 }
 "Screen $b"
@@ -94,7 +97,7 @@ function Blinks($name, $exe) {
 Invoke-WebRequest "https://github.com/naandan/macwin/releases/download/v1.1.0/$((Invoke-RestMethod https://api.github.com/repos/naandan/macwin/releases/tags/v1.1.0).assets.name | Where-Object { $_ -match 'x64.*zip$' })" -OutFile "$T\old.zip"
 Expand-Archive "$T\old.zip" "$T\old" -Force; $old = (Get-ChildItem "$T\old" -Recurse -Filter macwin.exe)[0].FullName
 $r = Blinks "old" $old; $r[0..2]; & $old --quit; Start-Sleep 3
-$r = Blinks "new" $Exe; $r[0..2]; $mac = $r[-1]
+$r = Blinks "new" $Exe; $r[0..($r.Count - 2)]; $mac = $r[-1]
 "--- genie"
 $note = Start-Process notepad -PassThru; Start-Sleep 4
 $h = (Get-Process notepad | Where-Object MainWindowHandle -ne 0)[0].MainWindowHandle
