@@ -30,6 +30,8 @@ pub struct Config {
     #[serde(default)]
     pub search: SearchCfg,
     #[serde(default)]
+    pub windows: WindowsCfg,
+    #[serde(default)]
     pub notifications: NotificationsCfg,
     #[serde(default)]
     pub weather: WeatherCfg,
@@ -327,6 +329,27 @@ pub struct SearchCfg {
 impl Default for SearchCfg {
     fn default() -> Self {
         SearchCfg { hotkey: "ctrl".into(), files: true, web: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct WindowsCfg {
+    /// Alt+Tab shows one icon per app, Alt+` the windows of one app.
+    pub alt_tab: bool,
+    /// Win+Tab opens Mission Control.
+    pub win_tab: bool,
+    /// Screen corners: "off", "mission", "desktop", "apps" or "lock".
+    pub top_left: String,
+    pub top_right: String,
+    pub bottom_left: String,
+    pub bottom_right: String,
+}
+
+impl Default for WindowsCfg {
+    fn default() -> Self {
+        let off = || "off".to_string();
+        WindowsCfg { alt_tab: true, win_tab: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
     }
 }
 

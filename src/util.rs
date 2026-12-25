@@ -228,6 +228,17 @@ pub fn app_windows() -> Vec<WinInfo> {
     v
 }
 
+/// Visible frame of a window, without its invisible borders.
+pub fn frame_of(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+            let _ = GetWindowRect(h, &mut r);
+        }
+    }
+    r
+}
+
 /// Taskbar-like behaviour: focus the app's front window, or minimize it if already focused.
 pub fn focus_app(wins: &[HWND]) {
     unsafe {
@@ -694,6 +705,38 @@ const PERSONALIZE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Th
 /// The Windows mode (taskbar, Start) decides, since MacWin replaces exactly those parts.
 pub fn is_dark() -> bool {
     light_flag(w!("SystemUsesLightTheme")).or_else(|| light_flag(w!("AppsUseLightTheme"))) == Some(false)
+}
+
+/// Names of the virtual desktops and the index of the current one.
+pub fn virtual_desktops() -> (Vec<String>, usize) {
+    let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
+    let read = |sub: &str, name: &str, kind| {
+        let (k, n) = (HSTRING::from(format!("{key}{sub}")), HSTRING::from(name));
+        let mut buf = vec![0u8; 4096];
+        let mut size = buf.len() as u32;
+        let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, pc(&k), pc(&n), kind, None, Some(buf.as_mut_ptr() as *mut c_void), Some(&mut size)) };
+        r.is_ok().then(|| {
+            buf.truncate(size as usize);
+            buf
+        })
+    };
+    let all = read("", "VirtualDesktopIDs", RRF_RT_REG_BINARY).unwrap_or_default();
+    let current = read("", "CurrentVirtualDesktop", RRF_RT_REG_BINARY).unwrap_or_default();
+    let ids: Vec<&[u8]> = all.chunks_exact(16).collect();
+    let names = ids.iter().enumerate().map(|(i, id)| {
+        let sub = format!("\\Desktops\\{{{}}}", guid_text(id));
+        let own = read(&sub, "Name", RRF_RT_REG_SZ).map(|b| String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).trim_end_matches('\0').to_string());
+        own.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Desktop {}", i + 1))
+    });
+    let names: Vec<String> = names.collect();
+    let at = ids.iter().position(|id| *id == current.as_slice()).unwrap_or(0);
+    if names.is_empty() { (vec!["Desktop 1".into()], 0) } else { (names, at) }
+}
+
+/// A GUID as stored in memory, written as the registry names it.
+fn guid_text(b: &[u8]) -> String {
+    let h = |i: &[usize]| i.iter().map(|&i| format!("{:02X}", b[i])).collect::<String>();
+    format!("{}-{}-{}-{}-{}", h(&[3, 2, 1, 0]), h(&[5, 4]), h(&[7, 6]), h(&[8, 9]), h(&[10, 11, 12, 13, 14, 15]))
 }
 
 fn light_flag(name: PCWSTR) -> Option<bool> {

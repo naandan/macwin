@@ -10,12 +10,11 @@ use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::layer::Layer;
 use crate::util;
 
-const CLASS: PCWSTR = w!("MacWinGenie");
 const ROWS: usize = 100;
 const SECS: f32 = 0.42;
 /// The picture stays this long over a window that came back, until that has drawn itself.
@@ -61,12 +60,6 @@ fn edge(from: Edges, to: Edges, genie: bool, v: f32, t: f32) -> (f32, f32, f32) 
     (mix(l, tl, bend), mix(r, tr, bend), y)
 }
 
-/// A see-through window with one thumbnail per row.
-struct Layer {
-    host: HWND,
-    rows: Vec<isize>,
-}
-
 struct Run {
     hwnd: HWND,
     /// The next frame is laid out on the hidden one and shown all at once.
@@ -85,61 +78,20 @@ struct Run {
     pace: (u32, f32),
 }
 
-impl Drop for Layer {
-    fn drop(&mut self) {
-        unsafe {
-            for id in &self.rows {
-                let _ = DwmUnregisterThumbnail(*id);
-            }
-            let _ = DestroyWindow(self.host);
-        }
-    }
-}
-
-unsafe extern "system" fn host_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match msg {
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
-        _ => DefWindowProcW(h, msg, w, l),
-    }
-}
-
 /// Windows' own animation for a window, off while ours takes its place.
 fn native(h: HWND, on: bool) -> Result<()> {
     let off = BOOL(!on as i32);
     unsafe { DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const c_void, 4) }
 }
 
-impl Layer {
-    fn new(hwnd: HWND, rows: usize) -> Result<Layer> {
-        unsafe {
-            let inst = GetModuleHandleW(None)?;
-            let wc = WNDCLASSEXW {
-                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(host_proc),
-                hInstance: inst.into(),
-                lpszClassName: CLASS,
-                ..Default::default()
-            };
-            RegisterClassExW(&wc); // fails harmlessly the second time
-            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
-            let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None)?;
-            // Layered and transparent: clicks go through to the windows below.
-            let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-            let mut l = Layer { host, rows: Vec::new() };
-            l.show(false);
-            for _ in 0..rows {
-                l.rows.push(DwmRegisterThumbnail(host, hwnd)?);
-            }
-            Ok(l)
-        }
+/// Hidden, with one picture per row.
+fn layer(hwnd: HWND, rows: usize) -> Result<Layer> {
+    let mut l = Layer::new().ok_or(E_FAIL)?;
+    l.show(false);
+    for _ in 0..rows {
+        l.add(hwnd).ok_or(E_FAIL)?;
     }
-
-    fn show(&self, on: bool) {
-        let cloak = BOOL(!on as i32);
-        unsafe {
-            let _ = DwmSetWindowAttribute(self.host, DWMWA_CLOAK, &cloak as *const _ as *const c_void, 4);
-        }
-    }
+    Ok(l)
 }
 
 impl Run {
@@ -149,7 +101,7 @@ impl Run {
         let zero = (0.0, 0.0, 0.0, 0.0);
         Ok(Run {
             hwnd,
-            layers: [Layer::new(hwnd, n)?, Layer::new(hwnd, n)?],
+            layers: [layer(hwnd, n)?, layer(hwnd, n)?],
             front: 0,
             size: (0, 0),
             from: zero,
@@ -164,7 +116,7 @@ impl Run {
 
     fn begin(mut self, mon: RECT, frame: RECT, icon: RECT, open: bool) -> Result<Run> {
         unsafe {
-            let s = DwmQueryThumbnailSourceSize(self.layers[0].rows[0])?;
+            let s = DwmQueryThumbnailSourceSize(self.layers[0].pictures[0])?;
             // No picture was kept of it.
             if s.cx * 2 < frame.right - frame.left || s.cy * 2 < frame.bottom - frame.top {
                 return Err(E_FAIL.into());
@@ -172,7 +124,7 @@ impl Run {
             let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
             (self.size, self.from, self.to, self.open) = ((s.cx, s.cy), rel(frame), rel(icon), open);
             for l in &self.layers {
-                SetWindowPos(l.host, HWND_TOPMOST, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+                l.place(mon);
             }
             self.draw(if open { 1.0 } else { 0.0 });
         }
@@ -184,10 +136,10 @@ impl Run {
         let began = Instant::now();
         let back = 1 - self.front;
         crate::win::PRESENTS.fetch_add(1, Ordering::Relaxed); // keeps the frame clock at full speed
-        let n = self.layers[back].rows.len() as f32;
+        let n = self.layers[back].pictures.len() as f32;
         // Gone into the icon at the very end.
         let opacity = (255.0 * ((1.0 - t) / 0.12).clamp(0.0, 1.0)) as u8;
-        for (i, id) in self.layers[back].rows.iter().enumerate() {
+        for (i, id) in self.layers[back].pictures.iter().enumerate() {
             let (a, b) = (i as f32 / n, (i + 1) as f32 / n);
             let (l0, r0, y0) = edge(self.from, self.to, self.genie, a, t);
             let (l1, r1, y1) = edge(self.from, self.to, self.genie, b, t);

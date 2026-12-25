@@ -16,6 +16,8 @@ use crate::browser::{self, Inst};
 use crate::config::{self, AppEntry, Config};
 use crate::gfx::*;
 use crate::glass;
+use crate::mission::Open;
+use crate::switcher::Entry;
 use crate::util;
 use crate::win::Surface;
 use crate::{Action, Env, MenuKind};
@@ -543,6 +545,54 @@ impl Dock {
         Some((i, self.surf.x + ((x + sz / 2.0) * self.s) as i32, self.surf.y + (top * self.s) as i32))
     }
 
+    fn face(&self, k: usize) -> (String, Icon, Option<Icon>) {
+        let (w, key) = (&self.windows[k], &self.keys[k]);
+        match self.items.iter().find(|it| it.key.as_ref() == Some(key)) {
+            Some(it) => (it.name.clone(), it.icon.clone(), it.badge.clone()),
+            None => {
+                let name = util::app_display_name(&w.path);
+                let icon = util::load_icon(&w.path, 128, false).map(Icon::new).unwrap_or_else(|| appicons::letter(&name));
+                (name, icon, None)
+            }
+        }
+    }
+
+    /// Open apps, the most recently used first.
+    pub fn open_apps(&mut self) -> Vec<Entry> {
+        self.read_windows();
+        let mut order: Vec<usize> = (0..self.windows.len()).collect();
+        order.sort_by_key(|i| util::is_minimized(self.windows[*i].hwnd));
+        let mut out: Vec<(String, Entry)> = Vec::new();
+        for i in order {
+            let (k, h) = (&self.keys[i], self.windows[i].hwnd);
+            match out.iter_mut().find(|e| e.0 == *k) {
+                Some(e) => e.1.wins.push(h),
+                None => {
+                    let (name, icon, badge) = self.face(i);
+                    out.push((k.clone(), Entry { name, icon, badge, wins: vec![h] }));
+                }
+            }
+        }
+        out.into_iter().map(|e| e.1).collect()
+    }
+
+    /// Windows that are on the screen, front to back.
+    pub fn open_windows(&mut self, mon: RECT) -> Vec<Open> {
+        self.read_windows();
+        (0..self.windows.len())
+            .filter_map(|i| {
+                let hwnd = self.windows[i].hwnd;
+                let r = util::frame_of(hwnd);
+                let here = r.left < mon.right && r.right > mon.left && r.top < mon.bottom && r.bottom > mon.top;
+                if util::is_minimized(hwnd) || !here {
+                    return None;
+                }
+                let (_, icon, badge) = self.face(i);
+                Some(Open { hwnd, title: util::window_title(hwnd), icon, badge, frame: r })
+            })
+            .collect()
+    }
+
     /// Icon of the app that owns `h`, on the screen.
     pub fn icon_rect(&self, h: HWND) -> Option<RECT> {
         let i = (0..self.items.len()).find(|i| self.item_windows(*i).contains(&h))?;
@@ -638,7 +688,7 @@ impl Dock {
             let p = self.base_panel;
             lx >= p.x && lx <= p.x + p.w && ly >= p.y && ly <= p.y + p.h + bottom
         };
-        let visible = !self.hidden && (env.genie || self.auto_visible(env));
+        let visible = !self.hidden && (env.dock_up || self.auto_visible(env));
         let dragging = self.drag.as_ref().is_some_and(|d| d.active);
         self.hovering = (inside || dragging) && visible && self.show_t > 0.6;
         if self.hovering && ((lx - self.mx).abs() > 0.01 || (ly - self.my).abs() > 0.01) {

@@ -15,11 +15,13 @@ mod glass;
 mod hello;
 mod http;
 mod island;
+mod layer;
 mod launchpad;
 mod locpicker;
 mod menu;
 mod menubar;
 mod meter;
+mod mission;
 mod notify;
 mod osd;
 mod pager;
@@ -31,6 +33,7 @@ mod settings;
 mod snapshot;
 mod spotlight;
 mod store;
+mod switcher;
 mod symbols;
 mod sys;
 mod taskbar;
@@ -143,8 +146,8 @@ pub struct Env {
     pub clock: Clock,
     pub cursor: (i32, i32),
     pub fullscreen: bool,
-    /// A window is on its way into or out of the Dock.
-    pub genie: bool,
+    /// Keep the Dock up: a window is on its way into it, or Mission Control is open.
+    pub dock_up: bool,
     pub cc_open: bool,
     pub actions: Vec<Action>,
     pub active_name: String,
@@ -190,6 +193,12 @@ struct App {
     /// The screen or the work area changed.
     new_screen: bool,
     genie: genie::Genie,
+    mission: Option<mission::Mission>,
+    switcher: Option<switcher::Switcher>,
+    /// Corner the mouse is in, since when, and whether it has done its job.
+    corner: Option<(usize, Instant, bool)>,
+    /// Shortcuts Windows let us have, for `state`.
+    keys_taken: String,
     last_frame: Instant,
     last_vol_poll: Instant,
     last_slow: Instant,
@@ -217,6 +226,11 @@ const HK_CC: i32 = 1;
 const HK_QUIT: i32 = 2;
 const HK_DOCK: i32 = 3;
 const HK_SEARCH: i32 = 4;
+const HK_SWITCH: i32 = 5;
+const HK_SWITCH_BACK: i32 = 6;
+const HK_NEXT_WINDOW: i32 = 7;
+const HK_MISSION: i32 = 8;
+const HK_WIN_TAB: i32 = 9;
 /// Posted to start dragging a file out: it runs a message loop of its own.
 const DRAG_OUT: u32 = WM_APP + 20;
 /// Time for the next frame.
@@ -246,7 +260,7 @@ impl App {
             clock: util::clock(),
             cursor: (0, 0),
             fullscreen: false,
-            genie: false,
+            dock_up: false,
             cc_open: false,
             actions: Vec::new(),
             active_name: "File Explorer".into(),
@@ -287,6 +301,10 @@ impl App {
             meter: meter::spawn(),
             new_screen: false,
             genie: Default::default(),
+            mission: None,
+            switcher: None,
+            corner: None,
+            keys_taken: String::new(),
             last_frame: Instant::now(),
             last_vol_poll: Instant::now(),
             last_slow: Instant::now() - Duration::from_secs(10),
@@ -310,6 +328,7 @@ impl App {
         app.env.vol = app.audio.get();
         app.rebuild();
         app.register_search();
+        app.register_windows_keys();
         if app.cfg.notch.hello {
             if let Some(i) = &mut app.island {
                 i.say_hello();
@@ -380,6 +399,94 @@ impl App {
         }
     }
 
+    /// (Re)claim Alt+Tab and Win+Tab.
+    fn register_windows_keys(&mut self) {
+        let w = &self.cfg.windows;
+        let list = [
+            (HK_SWITCH, MOD_ALT, VK_TAB, w.alt_tab),
+            (HK_SWITCH_BACK, MOD_ALT | MOD_SHIFT, VK_TAB, w.alt_tab),
+            (HK_NEXT_WINDOW, MOD_ALT, VK_OEM_3, w.alt_tab),
+            (HK_WIN_TAB, MOD_WIN, VK_TAB, w.win_tab),
+            (HK_MISSION, MOD_CONTROL | MOD_ALT, VK_UP, true),
+        ];
+        self.keys_taken.clear();
+        for (id, m, k, on) in list {
+            unsafe {
+                let _ = UnregisterHotKey(self.host.hwnd, id);
+                if on {
+                    let ok = RegisterHotKey(self.host.hwnd, id, m, k.0 as u32).is_ok();
+                    self.keys_taken += &format!("{id}={ok} ");
+                }
+            }
+        }
+    }
+
+    fn switch_apps(&mut self, back: bool) {
+        // An unused key: without it the app in front takes the lone Alt as "open the menu".
+        util::send_keys(&[], VIRTUAL_KEY(0xE8));
+        if let Some(s) = &mut self.switcher {
+            s.step(back);
+            return;
+        }
+        let apps = self.dock.open_apps();
+        if apps.is_empty() {
+            return;
+        }
+        let current = apps[0].wins.contains(&util::foreground());
+        self.switcher = Some(switcher::Switcher::new(&self.env, apps, current, back));
+    }
+
+    /// Alt+`: the window of the front app that was used longest ago.
+    fn next_window(&mut self) {
+        util::send_keys(&[], VIRTUAL_KEY(0xE8));
+        let fg = util::foreground();
+        if let Some(h) = self.dock.open_apps().iter().find(|a| a.wins.contains(&fg)).and_then(|a| a.wins.last()).filter(|h| **h != fg) {
+            genie::open(*h);
+        }
+    }
+
+    fn toggle_mission(&mut self) {
+        if let Some(m) = &mut self.mission {
+            m.close();
+            return;
+        }
+        self.leave_panels();
+        let wins = self.dock.open_windows(self.env.scr.mon);
+        let mut m = mission::Mission::new(&self.env, wins, util::virtual_desktops(), true);
+        m.tick(&mut self.env, 0.001);
+        m.surf.activate();
+        // They stay usable, as on macOS.
+        for s in [Some(&self.dock.surf), self.menubar.as_ref().map(|b| &b.surf), self.island.as_ref().map(|i| &i.surf)].into_iter().flatten() {
+            s.raise();
+        }
+        self.mission = Some(m);
+    }
+
+    /// Hot Corners: the mouse rests in a corner of the screen for a moment.
+    fn corners(&mut self) {
+        let (c, m) = (self.env.cursor, self.env.scr.mon);
+        let (l, r, t, b) = (c.0 <= m.left + 1, c.0 >= m.right - 2, c.1 <= m.top + 1, c.1 >= m.bottom - 2);
+        let inside = c.0 >= m.left && c.0 < m.right && c.1 >= m.top && c.1 < m.bottom;
+        let at = [l && t, r && t, l && b, r && b].iter().position(|x| *x).filter(|_| inside && !self.btn_was_down && !self.env.fullscreen);
+        let Some(i) = at else {
+            self.corner = None;
+            return;
+        };
+        let (_, since, done) = *self.corner.get_or_insert((i, Instant::now(), false));
+        if done || since.elapsed() < Duration::from_millis(180) {
+            return;
+        }
+        self.corner = Some((i, since, true));
+        let w = &self.cfg.windows;
+        match [&w.top_left, &w.top_right, &w.bottom_left, &w.bottom_right][i].as_str() {
+            "mission" => self.toggle_mission(),
+            "desktop" => util::send_keys(&[VK_LWIN], VK_D),
+            "apps" => self.toggle_launchpad(),
+            "lock" => util::lock_screen(),
+            _ => {}
+        }
+    }
+
     fn compute_layout(&mut self) {
         self.env.scr = util::screen();
         self.env.mb_h = if self.cfg.menubar.enabled { self.cfg.menubar.height.clamp(22.0, 48.0).round() } else { 0.0 };
@@ -431,7 +538,7 @@ impl App {
         let dock = o.dock != n.dock || o.apps != n.apps;
         let widgets = o.widgets != n.widgets;
         let modules = o.control_center != n.control_center;
-        let hotkey = o.search.hotkey != n.search.hotkey;
+        let hotkey = o.search.hotkey != n.search.hotkey || o.windows != n.windows;
         if o.location != n.location {
             self.sys.lock().unwrap().weather = None;
             let _ = self.tx.send(Cmd::SetLocation(n.location.latitude, n.location.longitude));
@@ -454,6 +561,7 @@ impl App {
         }
         if hotkey {
             self.register_search();
+            self.register_windows_keys();
         }
         if bar {
             self.notify.relayout(&self.env);
@@ -497,6 +605,8 @@ impl App {
         let mut v = vec![self.dock.surf.hwnd, self.cc.surf.hwnd, self.host.hwnd, self.notify.surf.hwnd, self.notify.center.hwnd];
         v.extend(self.launchpad.iter().map(|d| d.surf.hwnd));
         v.extend(self.spotlight.iter().map(|d| d.surf.hwnd));
+        v.extend(self.mission.iter().map(|d| d.surf.hwnd));
+        v.extend(self.switcher.iter().map(|d| d.surf.hwnd));
         v.extend(self.picker.iter().map(|d| d.surf.hwnd));
         v.extend(self.preview.iter().map(|d| d.surf.hwnd));
         v.extend(self.panel.iter().map(|d| d.surf.hwnd));
@@ -608,7 +718,14 @@ impl App {
             self.genie(h, true);
         }
         self.genie.tick();
-        self.env.genie = self.genie.running();
+        self.env.dock_up = self.genie.running() || self.mission.is_some();
+        self.corners();
+        if self.mission.as_mut().is_some_and(|m| !m.tick(&mut self.env, dt)) {
+            self.mission = None;
+        }
+        if self.switcher.as_mut().is_some_and(|m| !m.tick(&self.env)) {
+            self.switcher = None;
+        }
 
         // Click outside the Control Center closes it.
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
@@ -841,6 +958,13 @@ impl App {
         if let Some(l) = &self.launchpad {
             s += &l.state();
         }
+        s += &format!("keys {}\n", self.keys_taken);
+        if let Some(m) = &self.mission {
+            s += &m.state();
+        }
+        if let Some(m) = &self.switcher {
+            s += &m.state();
+        }
         if let Some(l) = &self.spotlight {
             s += &l.state();
         }
@@ -931,6 +1055,9 @@ impl App {
         if let Some(l) = &mut self.launchpad {
             l.close();
         }
+        if let Some(m) = &mut self.mission {
+            m.close();
+        }
     }
 
     fn launch_app(&mut self, id: &str) {
@@ -982,6 +1109,10 @@ impl App {
             if self.popup.is_none() {
                 d.mouse(&mut self.env, msg, lx, ly);
             }
+        } else if let Some(d) = self.mission.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.mouse(&mut self.env, msg, lx, ly);
+        } else if let Some(d) = self.switcher.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.mouse(&self.env, msg);
         } else if let Some(d) = self.spotlight.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.mouse(&mut self.env, msg, lx, ly);
         } else if let Some(d) = self.picker.as_mut().filter(|d| d.surf.hwnd == hwnd) {
@@ -1024,6 +1155,10 @@ impl App {
             } else {
                 d.key(&mut self.env, k);
             }
+        } else if let Some(d) = self.mission.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.key(&mut self.env, k);
+        } else if let Some(d) = self.switcher.as_mut().filter(|d| d.surf.hwnd == hwnd) {
+            d.key(k);
         } else if let Some(d) = self.spotlight.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.key(&mut self.env, k);
         } else if let Some(d) = self.picker.as_mut().filter(|d| d.surf.hwnd == hwnd) {
@@ -1072,6 +1207,10 @@ impl App {
             HK_QUIT => unsafe { PostQuitMessage(0) },
             HK_DOCK => self.dock.toggle_hidden(),
             HK_SEARCH => self.toggle_search(),
+            HK_SWITCH => self.switch_apps(false),
+            HK_SWITCH_BACK => self.switch_apps(true),
+            HK_NEXT_WINDOW => self.next_window(),
+            HK_MISSION | HK_WIN_TAB => self.toggle_mission(),
             _ => {}
         }
     }
@@ -1086,6 +1225,7 @@ impl App {
         self.preview = None;
         self.launchpad = None;
         self.spotlight = None;
+        self.mission = None;
         self.panel = None;
         self.refresh_look();
         for (w, c) in self.widgets.iter_mut().zip(&self.cfg.widgets) {
@@ -1517,6 +1657,7 @@ impl App {
             ID_LOCATION => self.pick_location(),
             ID_LAUNCHPAD => self.toggle_launchpad(),
             ID_SEARCH => self.toggle_search(),
+            ID_MISSION => self.toggle_mission(),
             ID_TEST_NOTE => self.notify.test(),
             ID_NOTE_ACCESS => util::shell_open("ms-settings:privacy-notifications", "", None),
             ID_LP_NAME | ID_LP_USED | ID_LP_CUSTOM => {
@@ -1647,6 +1788,7 @@ const ID_WIDGET_REMOVE: usize = 501;
 const ID_LOCATION: usize = 510;
 pub const ID_LAUNCHPAD: usize = 511;
 pub const ID_SEARCH: usize = 512;
+pub const ID_MISSION: usize = 515;
 pub const ID_TEST_NOTE: usize = 513;
 pub const ID_NOTE_ACCESS: usize = 514;
 const ID_LP_NAME: usize = 520;
@@ -1845,6 +1987,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_app(|a| a.hotkey(wp.0 as i32));
             return LRESULT(0);
         }
+        // Alt is down while the app switcher is open.
+        WM_SYSKEYDOWN if wp.0 != VK_F4.0 as usize && win::Surface::takes_focus(hwnd) => {
+            with_app(|a| {
+                if a.switcher.as_ref().is_some_and(|s| s.surf.hwnd == hwnd) {
+                    a.key(hwnd, VIRTUAL_KEY(wp.0 as u16));
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_SYSKEYUP | WM_SYSCHAR if win::Surface::takes_focus(hwnd) => return LRESULT(0),
         WM_KEYDOWN => {
             with_app(|a| a.key(hwnd, VIRTUAL_KEY(wp.0 as u16)));
             return LRESULT(0);
@@ -1856,7 +2008,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             return LRESULT(0);
         }
-        REMOTE if matches!(wp.0, ID_LAUNCHPAD | ID_SEARCH) => {
+        REMOTE if matches!(wp.0, ID_LAUNCHPAD | ID_SEARCH | ID_MISSION) => {
             with_app(|a| a.exec(wp.0, MenuKind::System));
             return LRESULT(0);
         }
@@ -1944,7 +2096,7 @@ fn main() {
         std::env::set_var("MACWIN_STATE", f);
     }
     // Commands for the running instance.
-    let remote = [("--quit", WM_CLOSE, 0), ("--launchpad", REMOTE, ID_LAUNCHPAD), ("--search", REMOTE, ID_SEARCH)];
+    let remote = [("--quit", WM_CLOSE, 0), ("--launchpad", REMOTE, ID_LAUNCHPAD), ("--search", REMOTE, ID_SEARCH), ("--mission", REMOTE, ID_MISSION)];
     if let Some((_, msg, id)) = remote.iter().find(|r| args.iter().any(|a| a == r.0)) {
         unsafe {
             if let Ok(h) = FindWindowW(win::CLASS, w!("MacWin Host")) {
