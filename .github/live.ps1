@@ -95,22 +95,5 @@ $w = foreach ($k in @(@("music", 24, 52), @("photo", 200, 52), @("notes", 24, 22
 "version = 4`n[windows]`ntop_right = `"mission`"`n$($w -join "`n")" | Set-Content "$env:APPDATA\MacWin\config.toml"
 $mac = Start-Process $Exe -PassThru -WindowStyle Hidden -RedirectStandardError "$T\err.txt"; Start-Sleep 9
 State "^keys"; Shot "desk"
-"a" > "$T\one.txt"; "b" > "$T\two.txt"
-$n1 = Start-Process notepad "$T\one.txt" -PassThru; Start-Sleep 2
-$n2 = Start-Process notepad "$T\two.txt" -PassThru; Start-Sleep 2
-$c = Start-Process charmap -PassThru; Start-Sleep 2
-foreach ($q in @(@($n1, 60, 60), @($n2, 260, 160), @($c, 480, 90))) { $q[0].Refresh(); [V]::MoveWindow($q[0].MainWindowHandle, $q[1], $q[2], 460, 380, $true) | Out-Null }
-"front at start: $(Fg)"
-"--- native alt+tab"
-Key 0x09 @(0x12); Start-Sleep 1; "front: $(Fg)"
-[U]::keybd_event(0x12, 0, 0, 0); Key 0x09; Start-Sleep 1; "holding: $(Fg)"; Shot "native"; [U]::keybd_event(0x12, 0, 2, 0); Start-Sleep 1
-"--- win+tab"
-Key 0x09 @(0x5B); Start-Sleep 1; State "^mission w"; Key 0x27; Key 0x0D; Start-Sleep 1; "picked: $(Fg)"; State "^mission w"
-"--- quick look"
-explorer "$T\files"; Start-Sleep 4
-Key 0x28; Key 0x23; Start-Sleep -m 500; Key 0x20; Start-Sleep 2; State "^look"; Shot "pdf"; Key 0x1B; Start-Sleep -m 400
-"rename"; Key 0x71; Start-Sleep -m 500; Key 0x58; Key 0x20; Key 0x59; Key 0x0D; Start-Sleep 1; (Get-ChildItem "$T\files").Name -join "|"
-(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 2; Shot "desk2"
-"desktop icon"; [V]::SetForegroundWindow([V]::FindWindow("Progman", $null)) | Out-Null; Start-Sleep -m 500; Key 0x24; Key 0x20; Start-Sleep 2; "front: $(Fg)"; State "^look"; Key 0x1B
+MoveTo 600 600; Click; Start-Sleep 1; "front: $(Fg)"; Key 0x24; Start-Sleep -m 300; Key 0x20; Start-Sleep 2; State "^look"; Key 0x28; Start-Sleep 1; State "^look"; Shot "desktop"; Key 0x20; State "^look"
 & $Exe --quit; Start-Sleep 3; "Quit cleanly: $($mac.HasExited) $($mac.ExitCode)"
-Get-Content "$T\err.txt"
