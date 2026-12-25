@@ -24,6 +24,8 @@ pub struct Config {
     #[serde(default)]
     pub control_center: ControlCfg,
     #[serde(default)]
+    pub sound: SoundCfg,
+    #[serde(default)]
     pub launchpad: LaunchpadCfg,
     #[serde(default)]
     pub search: SearchCfg,
@@ -34,6 +36,9 @@ pub struct Config {
     /// Size for new widgets, and the last size chosen for all of them.
     #[serde(default = "widget_size")]
     pub widget_size: f32,
+    /// Dropped widgets line up on a grid instead of staying anywhere.
+    #[serde(default = "yes")]
+    pub widget_grid: bool,
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     #[serde(default)]
@@ -126,7 +131,7 @@ pub struct NotchCfg {
     pub alerts: bool,
     /// Expand when the mouse rests on it (otherwise only on click).
     pub expand_on_hover: bool,
-    /// Show volume changes in the notch.
+    /// Show volume changes in the notch (otherwise in a panel of their own).
     pub volume_hud: bool,
     /// Greet with an animated "hello" when MacWin starts.
     pub hello: bool,
@@ -165,6 +170,19 @@ pub struct ControlCfg {
 impl Default for ControlCfg {
     fn default() -> Self {
         ControlCfg { show_display: true, show_sound: true, show_media: true, show_battery: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct SoundCfg {
+    /// Show the volume on screen when it changes, e.g. with the keyboard.
+    pub indicator: bool,
+}
+
+impl Default for SoundCfg {
+    fn default() -> Self {
+        SoundCfg { indicator: true }
     }
 }
 
@@ -236,6 +254,8 @@ pub struct MenubarCfg {
     pub show_wifi: bool,
     pub show_volume: bool,
     pub show_search: bool,
+    /// Arrow with the icons of apps running in the background.
+    pub show_background: bool,
     pub show_battery_percent: bool,
     pub show_date: bool,
     pub show_seconds: bool,
@@ -250,6 +270,7 @@ impl Default for MenubarCfg {
             show_wifi: true,
             show_volume: true,
             show_search: true,
+            show_background: true,
             show_battery_percent: true,
             show_date: true,
             show_seconds: false,
@@ -389,6 +410,52 @@ pub const WIDGET_MAX: f32 = 400.0;
 
 fn widget_size() -> f32 {
     WIDGET_SIZE
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Space between widgets, and the first cell of the grid.
+const WIDGET_GAP: f32 = 12.0;
+const GRID: (f32, f32) = (24.0, 52.0);
+
+/// The free grid cell closest to (x, y) for a widget of `size`. `area`: usable screen size.
+pub fn snap_widget(others: &[WidgetCfg], cell: f32, (x, y): (f32, f32), size: f32, area: (f32, f32)) -> (f32, f32) {
+    let pitch = cell.max(WIDGET_MIN) + WIDGET_GAP;
+    let count = |len: f32, from: f32| (((len - from - size) / pitch).floor().max(0.0)) as i32;
+    let near = |c: &(f32, f32)| (c.0 - x).powi(2) + (c.1 - y).powi(2);
+    let mut cells: Vec<(f32, f32)> = (0..=count(area.0, GRID.0))
+        .flat_map(|i| (0..=count(area.1, GRID.1)).map(move |j| (GRID.0 + i as f32 * pitch, GRID.1 + j as f32 * pitch)))
+        .collect();
+    cells.sort_by(|a, b| near(a).total_cmp(&near(b)));
+    let free = |c: &&(f32, f32)| !others.iter().any(|o| c.0 < o.x + o.size && o.x < c.0 + size && c.1 < o.y + o.size && o.y < c.1 + size);
+    // On a full screen widgets have to share.
+    *cells.iter().find(free).unwrap_or(&cells[0])
+}
+
+/// Put every widget on the grid, one after the other.
+pub fn tidy_widgets(c: &mut Config, area: (f32, f32)) {
+    for i in 0..c.widgets.len() {
+        let (done, rest) = c.widgets.split_at_mut(i);
+        let w = &mut rest[0];
+        (w.x, w.y) = snap_widget(done, c.widget_size, (w.x, w.y), w.size, area);
+    }
+}
+
+/// Resize every widget. On the grid they keep their cells.
+pub fn resize_widgets(c: &mut Config, size: f32, area: (f32, f32)) {
+    let k = (size + WIDGET_GAP) / (c.widget_size.max(WIDGET_MIN) + WIDGET_GAP);
+    c.widget_size = size;
+    for w in &mut c.widgets {
+        w.size = size;
+        if c.widget_grid {
+            (w.x, w.y) = (GRID.0 + (w.x - GRID.0) * k, GRID.1 + (w.y - GRID.1) * k);
+        }
+    }
+    if c.widget_grid {
+        tidy_widgets(c, area);
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -617,6 +684,31 @@ mod tests {
         assert_eq!((c.notch.material.as_str(), c.glass.notch.opacity), ("black", 45.0));
         let (c, _) = parse("version = 3\n[glass.notch]\nopacity = 60.0\n").unwrap();
         assert_eq!((c.notch.material.as_str(), c.glass.notch.opacity), ("glass", 60.0));
+    }
+
+    #[test]
+    fn widgets_line_up_without_overlap() {
+        let area = (1440.0, 800.0);
+        let mut c = Config { widgets: default_widgets(), ..Default::default() };
+        let before = c.widgets.clone();
+        tidy_widgets(&mut c, area);
+        assert!(c.widgets == before, "the default layout is on the grid already");
+        // Dropped near the clock: takes the free cell beside the first two columns.
+        let p = snap_widget(&c.widgets, 164.0, (210.0, 60.0), 164.0, area);
+        assert_eq!(p, (376.0, 52.0));
+        // Off the screen: back in.
+        assert_eq!(snap_widget(&[], 164.0, (9000.0, -50.0), 164.0, area), (24.0 + 7.0 * 176.0, 52.0));
+        for size in [110.0, 200.0, 164.0] {
+            resize_widgets(&mut c, size, area);
+            for (i, a) in c.widgets.iter().enumerate() {
+                assert!(a.x + a.size <= area.0 && a.y + a.size <= area.1);
+                for b in &c.widgets[i + 1..] {
+                    assert!(a.x + a.size <= b.x || b.x + b.size <= a.x || a.y + a.size <= b.y || b.y + b.size <= a.y, "{} on {}", a.kind, b.kind);
+                }
+            }
+        }
+        // Enlarging to a size that doesn't fit at all must not crash either.
+        resize_widgets(&mut c, 400.0, (500.0, 500.0));
     }
 
     #[test]

@@ -10,7 +10,7 @@ DOCK
 Keep your favorite apps at hand with smooth magnification, live window previews when you hover, and separate icons for each browser profile. Drag to rearrange, choose the size and style, or let it hide by itself.
 
 MENU BAR AND QUICK CONTROLS
-Clock, battery, Wi-Fi, volume, brightness, Bluetooth and dark mode, always one click away.
+Clock, battery, Wi-Fi, volume, Bluetooth and dark mode, always one click away. Dim your laptop and external monitors (DDC/CI), and see the apps running in the background.
 
 ACTIVITY PANEL
 A small panel at the top of the screen shows the music you play, the weather, timers, your calendar and system status. Drop files on it to keep them for a moment.
@@ -41,7 +41,9 @@ A floating dock, slim menu bar, app grid and quick search for your Windows deskt
 - Search apps, files and settings with Ctrl+Space
 - All your apps in one full-screen grid
 - Music, weather, timers and calendar at the top of the screen
-- Desktop widgets, including prayer times
+- Brightness of laptop screens and external monitors
+- Icons of background apps in the menu bar
+- Desktop widgets on a tidy grid, including prayer times
 - Light and dark themes with adjustable blur
 
 ## Search terms

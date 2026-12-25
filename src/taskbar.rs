@@ -17,9 +17,7 @@ static ORIGINAL_STATE: AtomicIsize = AtomicIsize::new(-1);
 fn trays() -> Vec<HWND> {
     let mut v = Vec::new();
     unsafe {
-        if let Ok(h) = FindWindowW(w!("Shell_TrayWnd"), None) {
-            v.push(h);
-        }
+        v.extend(crate::tray::taskbar());
         let mut after = HWND::default();
         while let Ok(h) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), None) {
             if h.0.is_null() {
@@ -34,7 +32,7 @@ fn trays() -> Vec<HWND> {
 
 fn set_state(state: isize) {
     unsafe {
-        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), None) else { return };
+        let Some(tray) = crate::tray::taskbar() else { return };
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
             hWnd: tray,
@@ -58,12 +56,13 @@ pub fn hide() {
         if ORIGINAL_STATE.load(Ordering::SeqCst) < 0 {
             ORIGINAL_STATE.store(get_state(), Ordering::SeqCst);
         }
-        // Auto-hide frees the work area; if we die without cleanup the taskbar is only auto-hidden.
-        set_state(ABS_AUTOHIDE as isize);
     }
+    // Auto-hide frees the work area; if we die without cleanup the taskbar is only auto-hidden.
     for t in trays() {
         unsafe {
             if IsWindowVisible(t).as_bool() {
+                // Explorer restarted: its new taskbar takes up space again.
+                set_state(ABS_AUTOHIDE as isize);
                 let _ = ShowWindow(t, SW_HIDE);
             }
         }
@@ -100,7 +99,7 @@ pub fn is_hidden() -> bool {
 /// Taskbar top edge (physical) if it's visible at the bottom of the primary monitor.
 pub fn visible_bottom_taskbar_top(mon_bottom: i32) -> Option<i32> {
     unsafe {
-        let tray = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let tray = crate::tray::taskbar()?;
         if !IsWindowVisible(tray).as_bool() || is_hidden() {
             return None;
         }
@@ -108,6 +107,13 @@ pub fn visible_bottom_taskbar_top(mon_bottom: i32) -> Option<i32> {
         GetWindowRect(tray, &mut r).ok()?;
         (r.bottom >= mon_bottom && r.top > mon_bottom / 2).then_some(r.top)
     }
+}
+
+/// SHAppBarMessage to the real taskbar.
+fn appbar(msg: u32, d: &mut APPBARDATA) {
+    crate::tray::direct(|| unsafe {
+        SHAppBarMessage(msg, d);
+    });
 }
 
 pub struct AppBar {
@@ -131,29 +137,27 @@ impl AppBar {
     }
 
     fn force_set(&mut self, rc: RECT) {
-        unsafe {
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                uCallbackMessage: APPBAR_MSG,
-                uEdge: self.edge,
-                rc,
-                ..Default::default()
-            };
-            if !self.registered {
-                SHAppBarMessage(ABM_NEW, &mut abd);
-                self.registered = true;
-            }
-            let h = rc.bottom - rc.top;
-            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
-            if self.edge == ABE_TOP {
-                abd.rc.bottom = abd.rc.top + h;
-            } else {
-                abd.rc.top = abd.rc.bottom - h;
-            }
-            SHAppBarMessage(ABM_SETPOS, &mut abd);
-            self.rc = rc;
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            uCallbackMessage: APPBAR_MSG,
+            uEdge: self.edge,
+            rc,
+            ..Default::default()
+        };
+        if !self.registered {
+            appbar(ABM_NEW, &mut abd);
+            self.registered = true;
         }
+        let h = rc.bottom - rc.top;
+        appbar(ABM_QUERYPOS, &mut abd);
+        if self.edge == ABE_TOP {
+            abd.rc.bottom = abd.rc.top + h;
+        } else {
+            abd.rc.top = abd.rc.bottom - h;
+        }
+        appbar(ABM_SETPOS, &mut abd);
+        self.rc = rc;
     }
 
     pub fn reapply(&mut self) {
@@ -163,18 +167,22 @@ impl AppBar {
         }
     }
 
+    /// Explorer restarted and knows nothing of us.
+    pub fn register_again(&mut self) {
+        self.registered = false;
+        self.force_set(self.rc);
+    }
+
     pub fn remove(&mut self) {
         if !self.registered {
             return;
         }
-        unsafe {
-            let mut abd = APPBARDATA {
-                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
-                hWnd: self.hwnd,
-                ..Default::default()
-            };
-            SHAppBarMessage(ABM_REMOVE, &mut abd);
-        }
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: self.hwnd,
+            ..Default::default()
+        };
+        appbar(ABM_REMOVE, &mut abd);
         self.registered = false;
     }
 

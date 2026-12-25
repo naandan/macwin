@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{WidgetCfg, WIDGET_MAX, WIDGET_MIN};
+use crate::config::{snap_widget, WidgetCfg, WIDGET_MAX, WIDGET_MIN};
 use crate::gfx::*;
 use crate::glass;
 use crate::prayer;
@@ -20,6 +20,12 @@ use crate::{Action, Env, MenuKind};
 pub const SIZE: f32 = 164.0;
 const M: f32 = 10.0;
 const R: f32 = 24.0;
+
+/// Room for widgets in logical pixels: the screen without the Dock.
+pub fn area(env: &Env) -> (f32, f32) {
+    let (m, s) = (env.scr.mon, env.scr.s);
+    ((m.right - m.left) as f32 / s - 12.0, (m.bottom - m.top) as f32 / s - env.cfg.dock.icon_size - 40.0)
+}
 
 pub struct Widget {
     pub surf: Surface,
@@ -35,6 +41,8 @@ pub struct Widget {
     /// While resizing: top-left corner of the card (physical) and pointer-to-edge offset.
     anchor: (f32, f32, f32),
     near_corner: bool,
+    /// Outline of the grid cell a dragged widget would land in.
+    ghost: Option<Surface>,
 }
 
 impl Widget {
@@ -51,6 +59,7 @@ impl Widget {
             resizing: false,
             anchor: (0.0, 0.0, 0.0),
             near_corner: false,
+            ghost: None,
         };
         w.configure(env, cfg);
         w
@@ -174,6 +183,9 @@ impl Widget {
                     } else if self.moved {
                         self.surf.x = c.0 - ox;
                         self.surf.y = c.1 - oy;
+                        if env.cfg.widget_grid {
+                            self.show_cell(env);
+                        }
                         self.paint(env);
                         self.surf.present(0.92, 0);
                     }
@@ -185,8 +197,18 @@ impl Widget {
                         let _ = ReleaseCapture();
                     }
                     let s = env.scr.s;
+                    self.ghost = None;
                     if std::mem::take(&mut self.resizing) && self.moved {
                         self.resize_at(env, (self.size / 4.0).round() * 4.0);
+                        if env.cfg.widget_grid {
+                            // May have grown over its neighbour.
+                            (self.surf.x, self.surf.y) = self.cell(env);
+                        }
+                        self.report(env);
+                    } else if self.moved && env.cfg.widget_grid {
+                        (self.surf.x, self.surf.y) = self.cell(env);
+                        self.surf.present(1.0, 0);
+                        self.key.clear(); // the glass shows another part of the wallpaper
                         self.report(env);
                     } else if self.moved {
                         // Snap to an 8px grid.
@@ -217,6 +239,34 @@ impl Widget {
             WM_RBUTTONUP => env.actions.push(Action::ShowMenu(MenuKind::Widget(self.idx))),
             _ => {}
         }
+    }
+
+    /// Window position on the free grid cell closest to where the widget is now.
+    fn cell(&self, env: &Env) -> (i32, i32) {
+        let (s, m) = (env.scr.s, M * self.size / SIZE);
+        let at = ((self.surf.x - env.scr.mon.left) as f32 / s + m, (self.surf.y - env.scr.mon.top) as f32 / s + m);
+        let others: Vec<WidgetCfg> = env.cfg.widgets.iter().enumerate().filter(|w| w.0 != self.idx).map(|w| w.1.clone()).collect();
+        let (x, y) = snap_widget(&others, env.cfg.widget_size, at, self.size, area(env));
+        (env.scr.mon.left + ((x - m) * s).round() as i32, env.scr.mon.top + ((y - m) * s).round() as i32)
+    }
+
+    fn show_cell(&mut self, env: &Env) {
+        let at = self.cell(env);
+        if self.ghost.as_ref().is_some_and(|g| (g.x, g.y) == at) {
+            return;
+        }
+        let size = self.size;
+        let g = self.ghost.get_or_insert_with(|| {
+            let mut g = Surface::create("MacWin Grid", 1.0, 1.0, 1.0, false, false);
+            g.resize(SIZE + 2.0 * M, SIZE + 2.0 * M, env.scr.s * size / SIZE);
+            g.cv.clear();
+            g.cv.rrect(M, M, SIZE, SIZE, R, WHITE.alpha(0.16));
+            g.cv.rrect_stroke(M + 1.0, M + 1.0, SIZE - 2.0, SIZE - 2.0, R - 1.0, 2.0, WHITE.alpha(0.55));
+            g
+        });
+        (g.x, g.y) = at;
+        g.present(1.0, 0);
+        g.place_above_desktop();
     }
 
     /// Resize keeping the card's top-left corner where it was when the drag started.

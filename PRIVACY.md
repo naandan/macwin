@@ -14,6 +14,7 @@ Macwin has no accounts, no ads and no tracking. The developer receives no data f
 - **Location:** if you click "Use Current Location", Windows asks for your permission and gives Macwin your position. It is saved in Macwin's settings and used for weather (see above) and prayer times, which are calculated on the PC.
 - **Notifications:** if you allow it, Macwin reads Windows notifications to show them in its own style. They are not saved to disk or sent anywhere.
 - **Apps, windows and files:** Macwin reads your installed apps, open windows, browser profile names and pictures, and searches file names, to show them in the Dock, the app grid and Search.
+- **Background apps:** Macwin reads the icons and tooltips that running apps place in the Windows taskbar, to list them in its menu bar. They are not saved or sent anywhere.
 - **Media, radios, battery and brightness:** read and controlled through Windows for the notch, menu bar and Control Center.
 
 ## Where settings are stored

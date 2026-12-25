@@ -22,8 +22,10 @@ Satu program (`macwin.exe`) yang menambahkan:
 | **Apps** | Semua app terpasang dalam kisi layar penuh. Ketik untuk mencari, urutkan menurut nama, paling sering dipakai, atau susunan sendiri (drag). App sistem bisa disembunyikan sekaligus, app lain satu per satu lewat klik kanan. Tarik ke bawah untuk menaruhnya di Dock. |
 | **Search** | `Ctrl+Space` atau ikon kaca pembesar: app, file, halaman Settings, perintah (Shut Down, Sleep, dan lain-lain), kalkulator, dan pencarian web. |
 | **Notifikasi** | Banner bergaya macOS di kanan atas menggantikan banner Windows, Notification Center di balik jam, dan Do Not Disturb. |
-| **Control Center** | Wi-Fi, Bluetooth, Airplane, Dark Mode, Screen Mirroring, Screenshot, slider kecerahan dan volume, Now Playing, baterai, Settings |
-| **Widget desktop** | Clock (analog), Calendar, Weather (Open-Meteo), Batteries, System Monitor (CPU/RAM), Prayer Times (jadwal sholat). Drag untuk memindahkan, **drag sudut kanan bawah untuk mengubah ukuran** (rasio tetap), klik kanan untuk Remove/Add/Location. |
+| **Control Center** | Wi-Fi, Bluetooth, Airplane, Dark Mode, Screen Mirroring, Screenshot, **kecerahan tiap layar** (laptop, dan monitor HDMI/DisplayPort yang mendukung DDC/CI), volume, Now Playing, baterai, Settings |
+| **Sound** | Klik ikon speaker di menu bar: volume, mute, nama perangkat suara, serta jalan pintas ke volume per app dan setelan suara Windows. Saat volume diubah lewat keyboard, indikator muncul di notch, atau di bawah layar kalau notch tidak tersedia. |
+| **Background Apps** | Tanda panah di menu bar: ikon app yang berjalan di latar belakang, seperti di sebelah kanan taskbar Windows. Klik, klik dua kali, dan klik kanan bekerja seperti aslinya. |
+| **Widget desktop** | Clock (analog), Calendar, Weather (Open-Meteo), Batteries, System Monitor (CPU/RAM), Prayer Times (jadwal sholat). Drag untuk memindahkan (menempel ke **grid** dan tidak saling menimpa, bisa dimatikan), **drag sudut kanan bawah untuk mengubah ukuran** (rasio tetap), klik kanan untuk Remove/Add/Location. |
 | **Dialog & menu** | Menu, konfirmasi Shut Down/Restart/Log Out (hitung mundur 60 detik, Enter/Esc), Empty Recycle Bin, dan About This PC digambar sendiri bergaya macOS. |
 
 Dock, Menu Bar, dan Notch otomatis bersembunyi saat ada app layar penuh.
@@ -41,7 +43,7 @@ Buka **menu ⌘ > MacWin Settings…** (atau tombol Settings di Control Center).
 - **Notch**: gaya, bahan (hitam/kaca), lebar, isi, pemberitahuan, sapaan hello (dengan tombol pratinjau)
 - **Apps & Search**: urutan, app sistem, ukuran ikon, shortcut (Ctrl+Space, Alt+Space, atau mati), cari file, cari web
 - **Notifications**: nyala/mati, sembunyikan banner Windows, lama tampil, Do Not Disturb, izin
-- **Widgets**: ukuran, blur, opacity, widget yang tampil
+- **Widgets**: ukuran, blur, opacity, grid, rapikan semua, widget yang tampil
 
 Agar hello muncul saat Windows menyala, aktifkan **General > Open at login**.
 
@@ -63,6 +65,7 @@ MacWin tidak menyertakan ikon Apple, karena ikon tersebut adalah karya berhak ci
 - `Ctrl+Alt+C`: Control Center
 - `Ctrl+Alt+D`: sembunyikan/tampilkan Dock
 - `Ctrl+Alt+Q`: keluar (taskbar Windows dikembalikan)
+- Slider di Control Center, Sound, dan Settings: `←` `→` menggeser, `↑` `↓` atau `Tab` pindah slider (di Sound, `↑` `↓` ikut mengubah volume), `Esc` menutup
 
 ## Command line
 
@@ -104,8 +107,11 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 - `src/prayer.rs`: perhitungan jadwal sholat
 - `src/snapshot.rs`: render pratinjau
 - `src/gfx.rs`: rendering `tiny-skia` dan teks `fontdue`
-- `src/sys.rs`: thread latar untuk media, radio, kecerahan, cuaca
-- `src/wmi.rs`, `src/http.rs`: kecerahan layar, unduh cuaca
+- `src/sys.rs`: thread latar untuk media, radio, cuaca
+- `src/bright.rs`, `src/wmi.rs`: kecerahan monitor (DDC/CI) dan layar laptop (WMI)
+- `src/tray.rs`: ikon app latar belakang
+- `src/panel.rs`, `src/osd.rs`: panel Sound dan Background Apps, indikator volume
+- `src/http.rs`: unduh cuaca
 - `src/store.rs`: penyesuaian untuk versi Microsoft Store (MSIX)
 - `packaging/`: paket MSIX, dan teks untuk Store
 - `src/audio.rs`, `src/util.rs`, `src/config.rs`
@@ -113,7 +119,7 @@ GitHub Actions hanya jalan di dua saat: PR ke `main` menjalankan tes (`test.yml`
 ## Batasan
 
 - Menu File/Edit/View hanya mengirim shortcut standar (Ctrl+S, Ctrl+C, dan seterusnya). Menu asli tiap app tidak bisa dibaca.
-- Kecerahan hanya berfungsi di layar laptop (WMI).
+- Kecerahan monitor eksternal butuh DDC/CI, yang di sebagian monitor harus diaktifkan dulu di menu monitornya. TV, dan sebagian dock USB atau adaptor, tidak mendukungnya.
 - Notifikasi butuh izin sekali di Windows Settings > Privacy > Notifications. Mengklik notifikasi membuka appnya, bukan percakapan atau halaman tertentu di dalamnya, dan tombol balas di banner Windows tidak tersedia.
 - Pratinjau jendela yang diminimalkan hanya menampilkan ikon.
 - Hanya monitor utama yang didukung.

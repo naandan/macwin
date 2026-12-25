@@ -1,5 +1,5 @@
 //! Background worker for slow / blocking system APIs:
-//! media sessions (SMTC), radios (Wi-Fi/Bluetooth) and display brightness.
+//! media sessions (SMTC), radios (Wi-Fi/Bluetooth) and the weather.
 
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -100,8 +100,6 @@ pub struct SysState {
     /// None = no such radio / no access.
     pub wifi: Option<bool>,
     pub bluetooth: Option<bool>,
-    /// 0..1, None = not supported (e.g. desktop monitor without WMI brightness).
-    pub brightness: Option<f32>,
     pub locate: Locate,
 }
 
@@ -116,7 +114,6 @@ pub enum Cmd {
     SetWifi(bool),
     SetBluetooth(bool),
     SetAllRadios(bool),
-    SetBrightness(f32),
     /// Latitude, longitude of the global location.
     SetLocation(f64, f64),
 }
@@ -281,12 +278,11 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
         let _ = op.get();
     }
     let long_ago = Instant::now() - Duration::from_secs(3600);
-    let (mut t_media, mut t_radio, mut t_bright) = (long_ago, long_ago, long_ago);
+    let (mut t_media, mut t_radio) = (long_ago, long_ago);
     let mut radio_list = radios();
     let mut art_key = String::new();
     let mut art: Option<Arc<Pixmap>> = None;
     let mut art_tries = 0;
-    let mut brightness_supported = true;
     let mut location: Option<(f64, f64)> = None;
     let mut t_weather = long_ago;
 
@@ -297,11 +293,6 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
                 while let Ok(c) = rx.try_recv() {
                     cmds.push(c);
                 }
-                // Coalesce brightness drags: only the last value matters.
-                let last_b = cmds.iter().rev().find_map(|c| match c {
-                    Cmd::SetBrightness(v) => Some(*v),
-                    _ => None,
-                });
                 for c in cmds {
                     let session = mgr.as_ref().and_then(|m| m.GetCurrentSession().ok());
                     match c {
@@ -337,7 +328,6 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
                         Cmd::SetWifi(on) => set_radio(&radio_list, Some(RadioKind::WiFi), on),
                         Cmd::SetBluetooth(on) => set_radio(&radio_list, Some(RadioKind::Bluetooth), on),
                         Cmd::SetAllRadios(on) => set_radio(&radio_list, None, on),
-                        Cmd::SetBrightness(_) => {}
                         Cmd::SetLocation(la, lo) => {
                             location = Some((la, lo));
                             t_weather = long_ago;
@@ -347,13 +337,6 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
                         Cmd::SetWifi(_) | Cmd::SetBluetooth(_) | Cmd::SetAllRadios(_) => t_radio = long_ago,
                         Cmd::PlayPause | Cmd::Next | Cmd::Prev | Cmd::Seek(_) => t_media = long_ago,
                         _ => {}
-                    }
-                }
-                if let Some(v) = last_b {
-                    if brightness_supported {
-                        let _ = crate::wmi::set_brightness(v);
-                        state.lock().unwrap().brightness = Some(v);
-                        t_bright = Instant::now();
                     }
                 }
             }
@@ -430,15 +413,6 @@ fn worker(state: Arc<Mutex<SysState>>, rx: Receiver<Cmd>) {
                     state.lock().unwrap().weather = Some(w);
                 }
             }
-        }
-
-        if brightness_supported && now - t_bright > Duration::from_secs(8) {
-            t_bright = now;
-            let b = crate::wmi::brightness();
-            if b.is_none() {
-                brightness_supported = false;
-            }
-            state.lock().unwrap().brightness = b;
         }
     }
 }
