@@ -96,7 +96,6 @@ MoveTo 25 14; Click; Start-Sleep -m 700; MoveTo 80 98; Click; Start-Sleep 2; Mov
 (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
 Invoke-WebRequest "https://github.com/naandan/macwin/releases/download/v1.1.0/$((Invoke-RestMethod https://api.github.com/repos/naandan/macwin/releases/tags/v1.1.0).assets.name | Where-Object { $_ -match 'x64.*zip$' })" -OutFile "$T\old.zip"
 Expand-Archive "$T\old.zip" "$T\old" -Force; $old = (Get-ChildItem "$T\old" -Recurse -Filter macwin.exe)[0].FullName
-$r = Blinks "old" $old; $r[0..2]; & $old --quit; Start-Sleep 3
 $r = Blinks "new" $Exe; $r[0..($r.Count - 2)]; $mac = $r[-1]
 "--- genie"
 $note = Start-Process notepad -PassThru; Start-Sleep 4

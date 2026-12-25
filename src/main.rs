@@ -1107,7 +1107,7 @@ impl App {
     /// Animate `h` into or out of its Dock icon.
     fn genie(&mut self, h: HWND, open: bool) {
         let icon = self.dock.icon_rect(h);
-        self.genie.start(h, self.env.scr.mon, icon, &self.cfg.dock.minimize_effect, open);
+        self.genie.start(h, self.env.scr.mon, icon, open);
     }
 
     /// Keep the widgets just above the desktop. Show Desktop raises it: follow at the next frame.

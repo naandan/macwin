@@ -16,8 +16,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::util;
 
 const CLASS: PCWSTR = w!("MacWinGenie");
-const ROWS: usize = 150;
+const ROWS: usize = 100;
 const SECS: f32 = 0.42;
+/// The picture stays this long over a window that came back, until that has drawn itself.
+const LAND: f32 = 0.12;
 
 /// Animations wanted (setting), for `open`.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -70,6 +72,8 @@ struct Run {
     genie: bool,
     open: bool,
     start: Instant,
+    /// Since when the real window is back.
+    landed: Option<Instant>,
 }
 
 impl Drop for Run {
@@ -97,7 +101,8 @@ fn native(h: HWND, on: bool) -> Result<()> {
 }
 
 impl Run {
-    fn new(hwnd: HWND, mon: RECT, frame: RECT, icon: RECT, genie: bool, open: bool) -> Result<Run> {
+    /// Everything that takes time, still invisible.
+    fn prepare(hwnd: HWND, genie: bool) -> Result<Run> {
         unsafe {
             let inst = GetModuleHandleW(None)?;
             let wc = WNDCLASSEXW {
@@ -109,24 +114,32 @@ impl Run {
             };
             RegisterClassExW(&wc); // fails harmlessly the second time
             let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
-            let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, None, None, inst, None)?;
+            let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None)?;
             // Layered and transparent: clicks go through to the windows below.
             let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-            let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
-            let mut run = Run { hwnd, host, rows: Vec::new(), size: (0, 0), from: rel(frame), to: rel(icon), genie, open, start: Instant::now() };
+            let zero = (0.0, 0.0, 0.0, 0.0);
+            let mut run = Run { hwnd, host, rows: Vec::new(), size: (0, 0), from: zero, to: zero, genie, open: false, start: Instant::now(), landed: None };
             for _ in 0..if genie { ROWS } else { 1 } {
                 run.rows.push(DwmRegisterThumbnail(host, hwnd)?);
             }
-            let s = DwmQueryThumbnailSourceSize(run.rows[0])?;
-            run.size = (s.cx, s.cy);
+            Ok(run)
+        }
+    }
+
+    fn begin(mut self, mon: RECT, frame: RECT, icon: RECT, open: bool) -> Result<Run> {
+        unsafe {
+            let s = DwmQueryThumbnailSourceSize(self.rows[0])?;
             // No picture was kept of it.
             if s.cx * 2 < frame.right - frame.left || s.cy * 2 < frame.bottom - frame.top {
                 return Err(E_FAIL.into());
             }
-            run.draw(if open { 1.0 } else { 0.0 });
-            let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
-            Ok(run)
+            let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
+            (self.size, self.from, self.to, self.open) = ((s.cx, s.cy), rel(frame), rel(icon), open);
+            self.draw(if open { 1.0 } else { 0.0 });
+            SetWindowPos(self.host, HWND_TOPMOST, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         }
+        self.start = Instant::now();
+        Ok(self)
     }
 
     fn draw(&self, t: f32) {
@@ -163,6 +176,9 @@ impl Run {
 #[derive(Default)]
 pub struct Genie {
     run: Option<Run>,
+    /// Made in advance for the window in front, or it would vanish for a moment first.
+    ready: Option<Run>,
+    genie: bool,
     /// Last visible frame of windows that were in front.
     seen: HashMap<isize, RECT>,
     /// Window whose Windows animation is off.
@@ -176,6 +192,8 @@ impl Genie {
     pub fn set(&mut self, effect: &str) {
         let on = effect != "off";
         ON.store(on, Ordering::Relaxed);
+        self.genie = effect != "scale";
+        self.ready = None;
         if !on {
             self.mute(None);
             self.run = None;
@@ -202,6 +220,9 @@ impl Genie {
             return;
         }
         self.mute(Some(h));
+        if self.muted == Some(h) && self.run.is_none() && self.ready.as_ref().map(|r| r.hwnd) != Some(h) {
+            self.ready = Run::prepare(h, self.genie).ok();
+        }
         if self.seen.len() > 200 {
             self.seen.retain(|h, _| unsafe { IsWindow(HWND(*h as *mut _)) }.as_bool());
         }
@@ -214,10 +235,16 @@ impl Genie {
         (h != 0).then_some(HWND(h as *mut _))
     }
 
-    pub fn start(&mut self, h: HWND, mon: RECT, icon: Option<RECT>, effect: &str, open: bool) {
-        self.finish();
+    pub fn start(&mut self, h: HWND, mon: RECT, icon: Option<RECT>, open: bool) {
+        if self.run.as_ref().is_some_and(|r| r.landed.is_none()) {
+            self.finish();
+        }
+        self.run = None;
+        let ready = self.ready.take_if(|r| r.hwnd == h);
         let run = match (icon, self.seen.get(&(h.0 as isize))) {
-            (Some(icon), Some(frame)) if ON.load(Ordering::Relaxed) => Run::new(h, mon, *frame, icon, effect != "scale", open),
+            (Some(icon), Some(frame)) if ON.load(Ordering::Relaxed) => {
+                ready.map_or_else(|| Run::prepare(h, self.genie), Ok).and_then(|r| r.begin(mon, *frame, icon, open))
+            }
             _ => Err(E_FAIL.into()),
         };
         self.note = format!("start open={open} {:?}", run.as_ref().map(|r| (r.size, r.from, r.to)).map_err(|e| e.code()));
@@ -228,19 +255,19 @@ impl Genie {
         }
     }
 
+    /// End of the animation: the window itself takes over.
     fn finish(&mut self) {
-        if let Some(r) = self.run.take() {
-            if r.open {
+        match &mut self.run {
+            Some(r) if r.open && r.landed.is_none() => {
                 r.draw(0.0);
+                r.landed = Some(Instant::now());
                 let _ = native(r.hwnd, false);
                 unsafe { util::bring_front(r.hwnd) };
-                let _ = native(r.hwnd, true);
-                self.muted = None;
-                // Until the window itself has been drawn.
-                unsafe {
-                    let _ = DwmFlush();
+                if let Some(old) = self.muted.replace(r.hwnd).filter(|o| *o != r.hwnd) {
+                    let _ = native(old, true);
                 }
             }
+            _ => self.run = None,
         }
     }
 
@@ -250,6 +277,16 @@ impl Genie {
 
     pub fn tick(&mut self) {
         let Some(r) = &self.run else { return };
+        if let Some(t) = r.landed {
+            if t.elapsed().as_secs_f32() > LAND {
+                self.run = None;
+            }
+            return;
+        }
+        // A whole frame's time for all rows, or the screen shows some of them a step behind.
+        unsafe {
+            let _ = DwmFlush();
+        }
         let t = r.start.elapsed().as_secs_f32() / SECS;
         if t >= 1.0 {
             self.finish();
@@ -261,7 +298,9 @@ impl Genie {
 
 impl Drop for Genie {
     fn drop(&mut self) {
-        self.finish();
+        if self.run.as_ref().is_some_and(|r| r.landed.is_none()) {
+            self.finish();
+        }
         self.mute(None);
     }
 }

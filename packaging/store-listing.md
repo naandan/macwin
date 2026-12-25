@@ -37,7 +37,7 @@ A floating dock, slim menu bar, app grid and quick search for your Windows deskt
 
 ## Product features
 
-- Dock with magnification, window previews and browser profiles
+- Dock with magnification, genie minimize effect, window previews and browser profiles
 - Search apps, files and settings with Ctrl+Space
 - All your apps in one full-screen grid
 - Music, weather, timers and calendar at the top of the screen
