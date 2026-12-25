@@ -340,7 +340,7 @@ impl Default for SearchCfg {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct WindowsCfg {
-    /// Alt+Tab shows one icon per app, Alt+` the windows of one app.
+    /// Alt+Tab shows one icon per app, Alt+` the windows of one app. Off: Windows' own Alt+Tab.
     pub alt_tab: bool,
     /// Win+Tab opens Mission Control.
     pub win_tab: bool,
@@ -356,7 +356,7 @@ pub struct WindowsCfg {
 impl Default for WindowsCfg {
     fn default() -> Self {
         let off = || "off".to_string();
-        WindowsCfg { alt_tab: true, win_tab: true, quick_look: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
+        WindowsCfg { alt_tab: false, win_tab: true, quick_look: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
     }
 }
 

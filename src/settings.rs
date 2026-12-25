@@ -468,7 +468,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                         RowDef("Preview", "", Button("Open Mission Control", ID_MISSION)),
                     ],
                 ),
-                ("App Switcher", vec![RowDef("Alt+Tab shows apps", "Alt+` goes through the windows of one app", Toggle(Flag::AltTab))]),
+                ("App Switcher", vec![RowDef("Mac-style Alt+Tab", "One icon per app, Alt+` for its windows. Off: every window, as in Windows", Toggle(Flag::AltTab))]),
                 ("Quick Look", vec![RowDef("Space shows the selected file", "In File Explorer and on the desktop", Toggle(Flag::QuickLook))]),
                 (
                     "Hot Corners",

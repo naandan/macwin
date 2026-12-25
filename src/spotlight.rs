@@ -204,8 +204,7 @@ impl Spotlight {
             }
         }
         if let Some(a) = env.rates.answer(&q, &self.home) {
-            let sub = format!("{} · Rates By Exchange Rate API", a.note);
-            self.rows.push(Row { group: "Currency", title: a.text, sub, icon: None, sym: Some((Sym::Coin, Rgba::rgb(52, 170, 90))), act: Act::Copy(a.copy) });
+            self.rows.push(Row { group: "Currency · Rates By Exchange Rate API", title: a.text, sub: a.note, icon: None, sym: Some((Sym::Coin, Rgba::rgb(52, 170, 90))), act: Act::Copy(a.copy) });
         }
         if let Some(v) = calc(&q) {
             let v = number(v);

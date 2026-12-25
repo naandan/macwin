@@ -16,10 +16,13 @@ ACTIVITY PANEL
 A small panel at the top of the screen shows the music you play, the weather, timers, your calendar and system status. Drop files on it to keep them for a moment.
 
 APP GRID AND SEARCH
-See every installed app on one screen, sorted the way you like. Press Ctrl+Space to find apps, files and settings, or to do quick maths.
+See every installed app on one screen, sorted the way you like. Press Ctrl+Space to find apps, files and settings, or to do quick maths, convert currencies and get back texts you copied.
+
+WINDOWS AND FILES
+Press Win+Tab to see every open window side by side, live. Select a file in File Explorer and press Space to look inside without opening an app. Give each corner of the screen a job.
 
 NOTIFICATIONS AND WIDGETS
-Notifications in a matching style, Do Not Disturb, and desktop widgets for clock, calendar, weather, battery, system load and prayer times.
+Notifications in a matching style, Do Not Disturb, and desktop widgets for clock, calendar, weather, battery, system load, prayer times, music, photos and notes.
 
 MAKE IT YOURS
 Light and dark themes, accent colors, blur, transparency, sizes and spacing can all be changed.
@@ -27,7 +30,7 @@ Light and dark themes, accent colors, blur, transparency, sizes and spacing can 
 While Macwin runs, the Windows taskbar is hidden. It comes back when you quit Macwin (Ctrl+Alt+Q), and you can keep it visible in Settings.
 
 No account, no ads, no tracking. Macwin is open source: https://github.com/naandan/macwin
-Weather data by Open-Meteo.com.
+Weather data by Open-Meteo.com. Exchange rates by exchangerate-api.com.
 
 Macwin is an independent project and is not affiliated with Apple Inc. or Microsoft Corporation.
 
@@ -39,6 +42,7 @@ A floating dock, slim menu bar, app grid and quick search for your Windows deskt
 
 - Dock with magnification, genie minimize effect, window previews and browser profiles
 - Search apps, files and settings with Ctrl+Space
+- Live overview of all open windows, and quick file previews with Space
 - All your apps in one full-screen grid
 - Music, weather, timers and calendar at the top of the screen
 - Brightness of laptop screens and external monitors
