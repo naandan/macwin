@@ -61,10 +61,17 @@ fn edge(from: Edges, to: Edges, genie: bool, v: f32, t: f32) -> (f32, f32, f32) 
     (mix(l, tl, bend), mix(r, tr, bend), y)
 }
 
-struct Run {
-    hwnd: HWND,
+/// A see-through window with one thumbnail per row.
+struct Layer {
     host: HWND,
     rows: Vec<isize>,
+}
+
+struct Run {
+    hwnd: HWND,
+    /// The next frame is laid out on the hidden one and shown all at once.
+    layers: [Layer; 2],
+    front: usize,
     /// Size of the thumbnail's picture.
     size: (i32, i32),
     from: Edges,
@@ -74,9 +81,11 @@ struct Run {
     start: Instant,
     /// Since when the real window is back.
     landed: Option<Instant>,
+    /// Frames shown and the longest time one took, for `state`.
+    pace: (u32, f32),
 }
 
-impl Drop for Run {
+impl Drop for Layer {
     fn drop(&mut self) {
         unsafe {
             for id in &self.rows {
@@ -100,9 +109,8 @@ fn native(h: HWND, on: bool) -> Result<()> {
     unsafe { DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const c_void, 4) }
 }
 
-impl Run {
-    /// Everything that takes time, still invisible.
-    fn prepare(hwnd: HWND, genie: bool) -> Result<Run> {
+impl Layer {
+    fn new(hwnd: HWND, rows: usize) -> Result<Layer> {
         unsafe {
             let inst = GetModuleHandleW(None)?;
             let wc = WNDCLASSEXW {
@@ -117,37 +125,69 @@ impl Run {
             let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None)?;
             // Layered and transparent: clicks go through to the windows below.
             let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
-            let zero = (0.0, 0.0, 0.0, 0.0);
-            let mut run = Run { hwnd, host, rows: Vec::new(), size: (0, 0), from: zero, to: zero, genie, open: false, start: Instant::now(), landed: None };
-            for _ in 0..if genie { ROWS } else { 1 } {
-                run.rows.push(DwmRegisterThumbnail(host, hwnd)?);
+            let mut l = Layer { host, rows: Vec::new() };
+            l.show(false);
+            for _ in 0..rows {
+                l.rows.push(DwmRegisterThumbnail(host, hwnd)?);
             }
-            Ok(run)
+            Ok(l)
         }
+    }
+
+    fn show(&self, on: bool) {
+        let cloak = BOOL(!on as i32);
+        unsafe {
+            let _ = DwmSetWindowAttribute(self.host, DWMWA_CLOAK, &cloak as *const _ as *const c_void, 4);
+        }
+    }
+}
+
+impl Run {
+    /// Everything that takes time, still invisible.
+    fn prepare(hwnd: HWND, genie: bool) -> Result<Run> {
+        let n = if genie { ROWS } else { 1 };
+        let zero = (0.0, 0.0, 0.0, 0.0);
+        Ok(Run {
+            hwnd,
+            layers: [Layer::new(hwnd, n)?, Layer::new(hwnd, n)?],
+            front: 0,
+            size: (0, 0),
+            from: zero,
+            to: zero,
+            genie,
+            open: false,
+            start: Instant::now(),
+            landed: None,
+            pace: (0, 0.0),
+        })
     }
 
     fn begin(mut self, mon: RECT, frame: RECT, icon: RECT, open: bool) -> Result<Run> {
         unsafe {
-            let s = DwmQueryThumbnailSourceSize(self.rows[0])?;
+            let s = DwmQueryThumbnailSourceSize(self.layers[0].rows[0])?;
             // No picture was kept of it.
             if s.cx * 2 < frame.right - frame.left || s.cy * 2 < frame.bottom - frame.top {
                 return Err(E_FAIL.into());
             }
             let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
             (self.size, self.from, self.to, self.open) = ((s.cx, s.cy), rel(frame), rel(icon), open);
+            for l in &self.layers {
+                SetWindowPos(l.host, HWND_TOPMOST, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
+            }
             self.draw(if open { 1.0 } else { 0.0 });
-            SetWindowPos(self.host, HWND_TOPMOST, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, SWP_NOACTIVATE | SWP_SHOWWINDOW)?;
         }
         self.start = Instant::now();
         Ok(self)
     }
 
-    fn draw(&self, t: f32) {
+    fn draw(&mut self, t: f32) {
+        let began = Instant::now();
+        let back = 1 - self.front;
         crate::win::PRESENTS.fetch_add(1, Ordering::Relaxed); // keeps the frame clock at full speed
-        let n = self.rows.len() as f32;
+        let n = self.layers[back].rows.len() as f32;
         // Gone into the icon at the very end.
         let opacity = (255.0 * ((1.0 - t) / 0.12).clamp(0.0, 1.0)) as u8;
-        for (i, id) in self.rows.iter().enumerate() {
+        for (i, id) in self.layers[back].rows.iter().enumerate() {
             let (a, b) = (i as f32 / n, (i + 1) as f32 / n);
             let (l0, r0, y0) = edge(self.from, self.to, self.genie, a, t);
             let (l1, r1, y1) = edge(self.from, self.to, self.genie, b, t);
@@ -170,6 +210,10 @@ impl Run {
                 let _ = DwmUpdateThumbnailProperties(*id, &p);
             }
         }
+        self.layers[back].show(true);
+        self.layers[self.front].show(false);
+        self.front = back;
+        self.pace = (self.pace.0 + 1, self.pace.1.max(began.elapsed().as_secs_f32() * 1000.0));
     }
 }
 
@@ -185,6 +229,8 @@ pub struct Genie {
     muted: Option<HWND>,
     /// What happened last, for `state`.
     pub note: String,
+    pub last: String,
+    pub pace: String,
 }
 
 impl Genie {
@@ -209,7 +255,6 @@ impl Genie {
         }
         if let Some(h) = h {
             let r = native(h, false);
-            self.note = format!("mute {r:?}");
             self.muted = r.is_ok().then_some(h);
         }
     }
@@ -221,7 +266,9 @@ impl Genie {
         }
         self.mute(Some(h));
         if self.muted == Some(h) && self.run.is_none() && self.ready.as_ref().map(|r| r.hwnd) != Some(h) {
+            let t = Instant::now();
             self.ready = Run::prepare(h, self.genie).ok();
+            self.note = format!("ready={} in {:.1} ms", self.ready.is_some(), t.elapsed().as_secs_f32() * 1000.0);
         }
         if self.seen.len() > 200 {
             self.seen.retain(|h, _| unsafe { IsWindow(HWND(*h as *mut _)) }.as_bool());
@@ -247,7 +294,7 @@ impl Genie {
             }
             _ => Err(E_FAIL.into()),
         };
-        self.note = format!("start open={open} {:?}", run.as_ref().map(|r| (r.size, r.from, r.to)).map_err(|e| e.code()));
+        self.last = format!("start open={open} {:?}", run.as_ref().map(|r| (r.size, r.from, r.to)).map_err(|e| e.code()));
         match run {
             Ok(r) => self.run = Some(r),
             Err(_) if open => unsafe { util::bring_front(h) },
@@ -257,6 +304,9 @@ impl Genie {
 
     /// End of the animation: the window itself takes over.
     fn finish(&mut self) {
+        if let Some(r) = &self.run {
+            self.pace = format!("{} frames, longest {:.1} ms", r.pace.0, r.pace.1);
+        }
         match &mut self.run {
             Some(r) if r.open && r.landed.is_none() => {
                 r.draw(0.0);
@@ -276,16 +326,12 @@ impl Genie {
     }
 
     pub fn tick(&mut self) {
-        let Some(r) = &self.run else { return };
+        let Some(r) = &mut self.run else { return };
         if let Some(t) = r.landed {
             if t.elapsed().as_secs_f32() > LAND {
                 self.run = None;
             }
             return;
-        }
-        // A whole frame's time for all rows, or the screen shows some of them a step behind.
-        unsafe {
-            let _ = DwmFlush();
         }
         let t = r.start.elapsed().as_secs_f32() / SECS;
         if t >= 1.0 {

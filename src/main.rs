@@ -829,7 +829,7 @@ impl App {
             s += &format!("display name={:?} level={:.2}\n", d.name, d.level);
         }
         s += &format!("volume={:?} output={:?} osd={}\n", self.env.vol, self.audio.name(), self.osd.surf.is_visible());
-        s += &format!("genie={}\nspeed={:.0}/{:.0} cpu={:.2}\n", self.genie.note, self.env.load.now.down, self.env.load.now.up, self.env.load.now.cpu);
+        s += &format!("genie={}\ngenie last={} pace={}\nspeed={:.0}/{:.0} cpu={:.2}\n", self.genie.note, self.genie.last, self.genie.pace, self.env.load.now.down, self.env.load.now.up, self.env.load.now.cpu);
         s += &format!("panel={:?} cc={} active={:?}\n", self.env.panel, self.cc.is_open(), util::window_title(self.env.active_hwnd));
         s += &tray::state();
         s += &self.menubar.as_ref().map(|m| m.state(self.env.scr.s)).unwrap_or_default();
