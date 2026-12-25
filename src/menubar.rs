@@ -7,6 +7,7 @@ use crate::gfx::*;
 use crate::glass;
 use crate::symbols::Sym;
 use crate::win::Surface;
+use crate::meter::speed;
 use crate::panel::Kind;
 use crate::{Action, Env, MenuKind};
 
@@ -24,6 +25,7 @@ enum Hit {
     Search,
     Cc,
     Clock,
+    Speed,
 }
 
 pub struct MenuBar {
@@ -87,7 +89,7 @@ impl MenuBar {
         };
         let c = &env.clock;
         let key = format!(
-            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}",
+            "{}|{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}",
             env.bd_gen,
             env.active_name,
             c.hm(),
@@ -99,7 +101,8 @@ impl MenuBar {
             (self.open, self.hover, self.pressed),
             (env.cc_open, env.panel, env.background),
             c.day,
-            self.w
+            self.w,
+            if env.cfg.menubar.show_speed { speed(env.load.now.down) + &speed(env.load.now.up) } else { String::new() }
         );
         if !moving && key == self.key {
             return;
@@ -231,6 +234,19 @@ impl MenuBar {
             cv.sym(rx + 13.0, cy + 0.5, Sym::ChevronDown, 13.0, fg);
         }
 
+        if mb.show_speed {
+            // Fixed width, so the bar doesn't jump around with the digits.
+            rx -= 66.0;
+            item(cv, &mut hits, rx, 64.0, Hit::Speed);
+            for (v, down, dy) in [(env.load.now.up, false, -4.9), (env.load.now.down, true, 5.3)] {
+                let (ax, ay) = (rx + 9.5, cy + dy);
+                let k = if down { 1.0 } else { -1.0 };
+                let c = if v < 1024.0 { fg.alpha(0.5) } else { fg };
+                cv.polygon(&[(ax - 2.7, ay - 1.9 * k), (ax + 2.7, ay - 1.9 * k), (ax, ay + 2.4 * k)], c);
+                cv.text(rx + 59.0, ay + 3.3, &speed(v), 9.5, W::Semibold, c, Align::Right);
+            }
+        }
+
         self.hits = hits;
     }
 
@@ -284,6 +300,7 @@ impl MenuBar {
                             env.actions.push(Action::TogglePanel(if h == Hit::Volume { Kind::Sound } else { Kind::Tray }, cx));
                         }
                         Hit::Battery => env.actions.push(Action::Open("ms-settings:batterysaver".into())),
+                        Hit::Speed => env.actions.push(Action::Open("ms-settings:network-status".into())),
                         Hit::Search => env.actions.push(Action::ToggleSearch),
                         Hit::Clock => env.actions.push(Action::ToggleNotifications),
                         _ => {}

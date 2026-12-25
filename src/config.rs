@@ -30,6 +30,8 @@ pub struct Config {
     #[serde(default)]
     pub search: SearchCfg,
     #[serde(default)]
+    pub windows: WindowsCfg,
+    #[serde(default)]
     pub notifications: NotificationsCfg,
     #[serde(default)]
     pub weather: WeatherCfg,
@@ -39,6 +41,9 @@ pub struct Config {
     /// Dropped widgets line up on a grid instead of staying anywhere.
     #[serde(default = "yes")]
     pub widget_grid: bool,
+    /// Folder of the Photos widget; empty for Pictures.
+    #[serde(default)]
+    pub photos: String,
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     #[serde(default)]
@@ -125,6 +130,8 @@ pub struct NotchCfg {
     pub show_weather: bool,
     pub show_battery: bool,
     pub show_prayer: bool,
+    /// CPU, memory and download speed.
+    pub show_system: bool,
     /// Announce the next prayer 10 minutes ahead and when its time has come.
     pub prayer_alerts: bool,
     /// Charging, low battery, Wi-Fi, Bluetooth and Caps Lock.
@@ -148,6 +155,7 @@ impl Default for NotchCfg {
             show_weather: true,
             show_battery: true,
             show_prayer: true,
+            show_system: true,
             prayer_alerts: true,
             alerts: true,
             expand_on_hover: true,
@@ -219,6 +227,8 @@ pub struct DockCfg {
     pub separate_profiles: bool,
     /// Live window previews when the mouse rests on a running app.
     pub previews: bool,
+    /// Minimized windows move to their icon: "genie", "scale" or "off" (Windows' own animation).
+    pub minimize_effect: String,
 }
 
 impl Default for DockCfg {
@@ -241,6 +251,7 @@ impl Default for DockCfg {
             autohide: "smart".into(),
             separate_profiles: true,
             previews: true,
+            minimize_effect: "genie".into(),
         }
     }
 }
@@ -256,6 +267,8 @@ pub struct MenubarCfg {
     pub show_search: bool,
     /// Arrow with the icons of apps running in the background.
     pub show_background: bool,
+    /// Download and upload speed.
+    pub show_speed: bool,
     pub show_battery_percent: bool,
     pub show_date: bool,
     pub show_seconds: bool,
@@ -271,6 +284,7 @@ impl Default for MenubarCfg {
             show_volume: true,
             show_search: true,
             show_background: true,
+            show_speed: true,
             show_battery_percent: true,
             show_date: true,
             show_seconds: false,
@@ -313,11 +327,36 @@ pub struct SearchCfg {
     pub hotkey: String,
     pub files: bool,
     pub web: bool,
+    /// Remember copied texts (in memory) so "clip" finds them.
+    pub clipboard: bool,
 }
 
 impl Default for SearchCfg {
     fn default() -> Self {
-        SearchCfg { hotkey: "ctrl".into(), files: true, web: true }
+        SearchCfg { hotkey: "ctrl".into(), files: true, web: true, clipboard: true }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(default)]
+pub struct WindowsCfg {
+    /// Alt+Tab shows one icon per app, Alt+` the windows of one app. Off: Windows' own Alt+Tab.
+    pub alt_tab: bool,
+    /// Win+Tab opens Mission Control.
+    pub win_tab: bool,
+    /// Space on a file in Explorer shows it.
+    pub quick_look: bool,
+    /// Screen corners: "off", "mission", "desktop", "apps" or "lock".
+    pub top_left: String,
+    pub top_right: String,
+    pub bottom_left: String,
+    pub bottom_right: String,
+}
+
+impl Default for WindowsCfg {
+    fn default() -> Self {
+        let off = || "off".to_string();
+        WindowsCfg { alt_tab: false, win_tab: true, quick_look: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
     }
 }
 
@@ -383,18 +422,21 @@ pub const CITIES: [(&str, f64, f64); 22] = [
     ("New York", 40.7128, -74.0060),
 ];
 
-pub const WIDGET_KINDS: [(&str, &str); 6] = [
+pub const WIDGET_KINDS: [(&str, &str); 9] = [
     ("clock", "Clock"),
     ("calendar", "Calendar"),
     ("weather", "Weather"),
     ("battery", "Batteries"),
     ("system", "System Monitor"),
     ("prayer", "Prayer Times"),
+    ("music", "Now Playing"),
+    ("photo", "Photos"),
+    ("notes", "Notes"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct WidgetCfg {
-    /// clock | calendar | weather | battery | system | prayer
+    /// clock | calendar | weather | battery | system | prayer | music | photo | notes
     pub kind: String,
     /// Position in logical pixels from the top-left of the primary monitor.
     pub x: f32,

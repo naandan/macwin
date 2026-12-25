@@ -13,7 +13,8 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
-use windows::Storage::Streams::{IRandomAccessStream, IRandomAccessStreamReference};
+use windows::Storage::FileAccessMode;
+use windows::Storage::Streams::{FileRandomAccessStream, IRandomAccessStream, IRandomAccessStreamReference, InMemoryRandomAccessStream};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 use crate::gfx::{pixmap_from_bgra, Rgba};
@@ -242,6 +243,60 @@ pub fn image_from(src: &impl Interface, size: u32) -> Option<Pixmap> {
             .get()?;
         let data = pd.DetachPixelData()?;
         Ok(pixmap_from_bgra(&data, S, S, false))
+    })()
+    .ok()
+    .flatten()
+}
+
+/// A picture file, upright and at most `max` pixels on its longer side, and its real size.
+pub fn picture(path: &str, max: u32) -> Option<(Pixmap, u32, u32)> {
+    let open = || -> windows::core::Result<IRandomAccessStream> { FileRandomAccessStream::OpenAsync(&path.into(), FileAccessMode::Read)?.get() };
+    picture_from(&open().ok()?, max)
+}
+
+fn picture_from(stream: &IRandomAccessStream, max: u32) -> Option<(Pixmap, u32, u32)> {
+    (|| -> windows::core::Result<Option<(Pixmap, u32, u32)>> {
+        let dec = BitmapDecoder::CreateAsync(stream)?.get()?;
+        let (w, h) = (dec.PixelWidth()?, dec.PixelHeight()?);
+        let turned = dec.OrientedPixelWidth()? != w;
+        let k = (max as f32 / w.max(h).max(1) as f32).min(1.0);
+        let (sw, sh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+        let tf = BitmapTransform::new()?;
+        tf.SetScaledWidth(sw)?;
+        tf.SetScaledHeight(sh)?;
+        tf.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
+        let pd = dec
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Premultiplied,
+                &tf,
+                ExifOrientationMode::RespectExifOrientation,
+                ColorManagementMode::DoNotColorManage,
+            )?
+            .get()?;
+        let data = pd.DetachPixelData()?;
+        let ((sw, sh), (w, h)) = if turned { ((sh, sw), (h, w)) } else { ((sw, sh), (w, h)) };
+        Ok(pixmap_from_bgra(&data, sw, sh, false).map(|p| (p, w, h)))
+    })()
+    .ok()
+    .flatten()
+}
+
+/// First page of a PDF and the number of pages.
+pub fn pdf_page(path: &str, max: u32) -> Option<(Pixmap, u32)> {
+    use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+    (|| -> windows::core::Result<Option<(Pixmap, u32)>> {
+        let file = FileRandomAccessStream::OpenAsync(&path.into(), FileAccessMode::Read)?.get()?;
+        let doc = PdfDocument::LoadFromStreamAsync(&file)?.get()?;
+        let page = doc.GetPage(0)?;
+        let size = page.Size()?;
+        let o = PdfPageRenderOptions::new()?;
+        let k = max as f32 / size.Width.max(size.Height).max(1.0);
+        o.SetDestinationWidth((size.Width * k) as u32)?;
+        o.SetDestinationHeight((size.Height * k) as u32)?;
+        let out = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&out, &o)?.get()?;
+        Ok(picture_from(&out.cast()?, max).map(|p| (p.0, doc.PageCount().unwrap_or(1))))
     })()
     .ok()
     .flatten()

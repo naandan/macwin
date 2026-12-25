@@ -143,6 +143,9 @@ pub struct Spotlight {
     mouse: (i32, i32),
     key: String,
     gen: u64,
+    /// Exchange rates have arrived, and the currency of this PC.
+    rates: bool,
+    home: String,
     t: f32,
     closing: bool,
     start: Instant,
@@ -167,6 +170,8 @@ impl Spotlight {
             mouse: env.cursor,
             key: String::new(),
             gen: 0,
+            rates: env.rates.ready(),
+            home: util::home_currency(),
             t: 0.0,
             closing: false,
             start: Instant::now(),
@@ -189,6 +194,17 @@ impl Spotlight {
         let q = self.field.text.trim().to_string();
         if q.is_empty() {
             return;
+        }
+        let clip = |t: &String| Row { group: "Clipboard", title: clip::line(t), sub: String::new(), icon: None, sym: Some((Sym::Copy, Rgba::rgb(110, 110, 118))), act: Act::Copy(t.clone()) };
+        let has = |t: &str, q: &str| t.to_lowercase().contains(&q.to_lowercase());
+        if let Some(rest) = clip::query(&q).filter(|_| env.cfg.search.clipboard) {
+            self.rows.extend(env.clips.iter().filter(|t| has(t, rest)).take(MAX).map(clip));
+            if !self.rows.is_empty() {
+                return;
+            }
+        }
+        if let Some(a) = env.rates.answer(&q, &self.home) {
+            self.rows.push(Row { group: "Currency · Rates By Exchange Rate API", title: a.text, sub: a.note, icon: None, sym: Some((Sym::Coin, Rgba::rgb(52, 170, 90))), act: Act::Copy(a.copy) });
         }
         if let Some(v) = calc(&q) {
             let v = number(v);
@@ -233,6 +249,9 @@ impl Spotlight {
                 self.rows.push(Row { group: "Files", title: name, sub, icon, sym: None, act: Act::Open(path.to_string_lossy().to_string()) });
             }
         }
+        if q.chars().count() > 2 {
+            self.rows.extend(env.clips.iter().filter(|t| has(t, &q)).take(2).map(clip));
+        }
         self.rows.truncate(MAX - env.cfg.search.web as usize);
         if env.cfg.search.web {
             let url = if looks_like_url(&q) { if q.contains("://") { q.clone() } else { format!("https://{q}") } } else { format!("https://www.google.com/search?q={}", encode(&q)) };
@@ -260,7 +279,9 @@ impl Spotlight {
         if self.closing && self.t < 0.03 {
             return false;
         }
-        if self.gen != env.apps.gen() && !self.field.text.is_empty() {
+        let ready = env.rates.ready();
+        if (self.gen != env.apps.gen() || ready != self.rates) && !self.field.text.is_empty() {
+            self.rates = ready;
             let s = self.sel;
             self.search(env);
             self.sel = s.min(self.rows.len().saturating_sub(1));

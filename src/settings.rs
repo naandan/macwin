@@ -27,17 +27,19 @@ pub enum Pane {
     Control,
     Notch,
     Launchpad,
+    Windows,
     Notifications,
     Widgets,
 }
 
-const PANES: [(Pane, &str, Sym, Rgba); 8] = [
+const PANES: [(Pane, &str, Sym, Rgba); 9] = [
     (Pane::General, "General", Sym::Gear, Rgba::rgb(142, 142, 147)),
     (Pane::Dock, "Dock", Sym::DockPanel, Rgba::rgb(50, 50, 56)),
     (Pane::MenuBar, "Menu Bar", Sym::MenuBar, Rgba::rgb(10, 122, 255)),
     (Pane::Control, "Control Center", Sym::Toggles, Rgba::rgb(120, 120, 128)),
     (Pane::Notch, "Notch", Sym::Notch, Rgba::rgb(20, 20, 22)),
     (Pane::Launchpad, "Apps & Search", Sym::Search, Rgba::rgb(88, 86, 214)),
+    (Pane::Windows, "Windows & Corners", Sym::Mirror, Rgba::rgb(48, 176, 199)),
     (Pane::Notifications, "Notifications", Sym::Bell, Rgba::rgb(255, 59, 48)),
     (Pane::Widgets, "Widgets", Sym::Widgets, Rgba::rgb(255, 149, 0)),
 ];
@@ -87,6 +89,7 @@ enum Flag {
     BarVolume,
     BarSearch,
     BarBackground,
+    BarSpeed,
     SoundIndicator,
     WidgetGrid,
     CcDisplay,
@@ -104,6 +107,11 @@ enum Flag {
     Profiles,
     Previews,
     NotchPrayer,
+    NotchSystem,
+    AltTab,
+    QuickLook,
+    Clipboard,
+    WinTab,
     NotchPrayerAlerts,
     NotchAlerts,
     HideSystem,
@@ -126,6 +134,9 @@ enum Choice {
     NotchMaterial,
     Sort,
     Hotkey,
+    Minimize,
+    /// Screen corner: top left, top right, bottom left, bottom right.
+    Corner(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +210,7 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::BarVolume => &mut c.menubar.show_volume,
         Flag::BarSearch => &mut c.menubar.show_search,
         Flag::BarBackground => &mut c.menubar.show_background,
+        Flag::BarSpeed => &mut c.menubar.show_speed,
         Flag::SoundIndicator => &mut c.sound.indicator,
         Flag::WidgetGrid => &mut c.widget_grid,
         Flag::CcDisplay => &mut c.control_center.show_display,
@@ -216,6 +228,11 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::Profiles => &mut c.dock.separate_profiles,
         Flag::Previews => &mut c.dock.previews,
         Flag::NotchPrayer => &mut c.notch.show_prayer,
+        Flag::NotchSystem => &mut c.notch.show_system,
+        Flag::QuickLook => &mut c.windows.quick_look,
+        Flag::Clipboard => &mut c.search.clipboard,
+        Flag::AltTab => &mut c.windows.alt_tab,
+        Flag::WinTab => &mut c.windows.win_tab,
         Flag::NotchPrayerAlerts => &mut c.notch.prayer_alerts,
         Flag::NotchAlerts => &mut c.notch.alerts,
         Flag::HideSystem => &mut c.launchpad.hide_system,
@@ -239,6 +256,11 @@ fn choice(c: &mut Config, k: Choice) -> &mut String {
         Choice::NotchMaterial => &mut c.notch.material,
         Choice::Sort => &mut c.launchpad.sort,
         Choice::Hotkey => &mut c.search.hotkey,
+        Choice::Minimize => &mut c.dock.minimize_effect,
+        Choice::Corner(0) => &mut c.windows.top_left,
+        Choice::Corner(1) => &mut c.windows.top_right,
+        Choice::Corner(2) => &mut c.windows.bottom_left,
+        Choice::Corner(_) => &mut c.windows.bottom_right,
     }
 }
 
@@ -296,6 +318,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                 behave.push(RowDef("Keep windows clear of the Dock", "", Toggle(Flag::Reserve)));
             }
             behave.extend([
+                RowDef("Minimize effect", "Windows shrink into their Dock icon", Seg(Choice::Minimize, &[("genie", "Genie"), ("scale", "Scale"), ("off", "Off")])),
                 RowDef("Window previews", "Rest the mouse on a running app", Toggle(Flag::Previews)),
                 RowDef("Separate browser profiles", "One icon per Chrome profile and web app", Toggle(Flag::Profiles)),
                 RowDef("Show Apps button", "", Toggle(Flag::Launchpad)),
@@ -342,6 +365,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Sound", "", Toggle(Flag::BarVolume)),
                     RowDef("Search", "", Toggle(Flag::BarSearch)),
                     RowDef("Background apps", "The arrow with icons of running background apps", Toggle(Flag::BarBackground)),
+                    RowDef("Internet speed", "Download and upload", Toggle(Flag::BarSpeed)),
                     RowDef("Battery percentage", "", Toggle(Flag::BarBattery)),
                 ],
             ),
@@ -389,9 +413,10 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
             (
                 "Content",
                 vec![
-                    RowDef("Weather", "", Toggle(Flag::NotchWeather)),
+                    RowDef("Weather", "These take turns while nothing else is going on", Toggle(Flag::NotchWeather)),
                     RowDef("Battery", "", Toggle(Flag::NotchBattery)),
-                    RowDef("Next prayer", "Takes turns with weather and battery", Toggle(Flag::NotchPrayer)),
+                    RowDef("Next prayer", "", Toggle(Flag::NotchPrayer)),
+                    RowDef("System monitor", "CPU, memory and download speed", Toggle(Flag::NotchSystem)),
                     RowDef("Expand on hover", "Otherwise it opens on click", Toggle(Flag::NotchHover)),
                     RowDef("Volume changes", "Otherwise at the bottom of the screen", Toggle(Flag::NotchVolume)),
                     RowDef("Song changes", "", Toggle(Flag::NotchTrack)),
@@ -426,8 +451,32 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     vec![
                         RowDef("Shortcut", note, Seg(Choice::Hotkey, &[("ctrl", "Ctrl+Space"), ("alt", "Alt+Space"), ("off", "Off")])),
                         RowDef("Find files", "Desktop, Documents, Downloads, Pictures, Music, Videos", Toggle(Flag::SearchFiles)),
+                        RowDef("Clipboard history", "Type “clip” to see it. Never saved to disk", Toggle(Flag::Clipboard)),
                         RowDef("Offer a web search", "", Toggle(Flag::SearchWeb)),
                         RowDef("Preview", "", Button("Open Search", ID_SEARCH)),
+                    ],
+                ),
+            ]
+        }
+        Pane::Windows => {
+            const DO: &[(&str, &str)] = &[("off", "Off"), ("mission", "Windows"), ("desktop", "Desktop"), ("apps", "Apps"), ("lock", "Lock")];
+            vec![
+                (
+                    "Mission Control",
+                    vec![
+                        RowDef("Open with Win+Tab", "Every open window and your desktops. Ctrl+Alt+Up works too", Toggle(Flag::WinTab)),
+                        RowDef("Preview", "", Button("Open Mission Control", ID_MISSION)),
+                    ],
+                ),
+                ("App Switcher", vec![RowDef("Mac-style Alt+Tab", "One icon per app, Alt+` for its windows. Off: every window, as in Windows", Toggle(Flag::AltTab))]),
+                ("Quick Look", vec![RowDef("Space shows the selected file", "In File Explorer and on the desktop", Toggle(Flag::QuickLook))]),
+                (
+                    "Hot Corners",
+                    vec![
+                        RowDef("Top left", "", Seg(Choice::Corner(0), DO)),
+                        RowDef("Top right", "", Seg(Choice::Corner(1), DO)),
+                        RowDef("Bottom left", "", Seg(Choice::Corner(2), DO)),
+                        RowDef("Bottom right", "", Seg(Choice::Corner(3), DO)),
                     ],
                 ),
             ]

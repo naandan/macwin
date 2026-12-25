@@ -1,11 +1,12 @@
 //! Per-pixel-alpha layered windows (UpdateLayeredWindow).
 //! Fully transparent pixels are click-through, so windows can be larger than their content.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::ffi::c_void;
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_EXCLUDED_FROM_PEEK};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::DragAcceptFiles;
@@ -72,6 +73,58 @@ fn compose(dst: &mut [u8], w: usize, bg: &[u8], layers: &[(&[u8], i32)]) {
             });
         }
     });
+}
+
+/// The window holding the desktop icons: Progman, or a WorkerW after some wallpaper changes.
+fn desktop() -> Option<HWND> {
+    static LAST: AtomicIsize = AtomicIsize::new(0);
+    let icons = |h: HWND| unsafe { FindWindowExW(h, None, w!("SHELLDLL_DefView"), None) }.is_ok();
+    let last = HWND(LAST.load(Ordering::Relaxed) as *mut _);
+    if !last.0.is_null() && icons(last) {
+        return Some(last);
+    }
+    unsafe {
+        let progman = FindWindowW(w!("Progman"), None).ok();
+        let mut found = progman.filter(|h| icons(*h));
+        let mut h = HWND::default();
+        while found.is_none() {
+            let Ok(next) = FindWindowExW(None, h, w!("WorkerW"), None) else { break };
+            found = icons(next).then_some(next);
+            h = next;
+        }
+        LAST.store(found.map_or(0, |h| h.0 as isize), Ordering::Relaxed);
+        found.or(progman)
+    }
+}
+
+/// Where desktop widgets are compared to the desktop.
+#[derive(PartialEq, Debug)]
+pub enum Order {
+    Right,
+    /// The desktop covers a widget (Show Desktop raised it).
+    Covered,
+    /// Some other window is below a widget.
+    Loose,
+}
+
+pub fn widget_order(widgets: &[HWND]) -> Order {
+    let Some(desktop) = desktop().filter(|_| !widgets.is_empty()) else { return Order::Right };
+    let (mut left, mut loose, mut h) = (widgets.len(), false, desktop);
+    for _ in 0..500 {
+        match unsafe { GetWindow(h, GW_HWNDPREV) } {
+            Ok(up) => h = up,
+            Err(_) => return Order::Covered,
+        }
+        if widgets.contains(&h) {
+            left -= 1;
+            if left == 0 {
+                return if loose { Order::Loose } else { Order::Right };
+            }
+        } else if !loose {
+            loose = unsafe { IsWindowVisible(h) }.as_bool();
+        }
+    }
+    Order::Loose
 }
 
 pub struct Surface {
@@ -279,11 +332,19 @@ impl Surface {
         }
     }
 
+    /// Stay visible while Windows shows the desktop through the other windows.
+    pub fn keep_in_peek(&self) {
+        let yes = BOOL(1);
+        unsafe {
+            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_EXCLUDED_FROM_PEEK, &yes as *const _ as *const c_void, 4);
+        }
+    }
+
     /// Desktop-widget z-order: directly above the desktop, below every normal window.
     pub fn place_above_desktop(&self) {
         unsafe {
-            let Ok(progman) = FindWindowW(w!("Progman"), None) else { return };
-            let above = GetWindow(progman, GW_HWNDPREV).unwrap_or_default();
+            let Some(desktop) = desktop() else { return };
+            let above = GetWindow(desktop, GW_HWNDPREV).unwrap_or_default();
             if above == self.hwnd {
                 return;
             }

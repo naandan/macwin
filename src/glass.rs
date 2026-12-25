@@ -48,20 +48,25 @@ pub fn wallpaper_key() -> String {
     format!("{spi}|{}|{}", mtime(&spi), mtime(&transcoded()))
 }
 
+/// Never an icon: Explorer hands one out while it has no thumbnail yet.
+fn picture(p: &str) -> Option<Pixmap> {
+    crate::sys::picture(p, 1600).map(|x| x.0).or_else(|| util::thumbnail(p, 1600)).filter(|pm| pm.data().chunks_exact(4).step_by(97).all(|p| p[3] == 255))
+}
+
 fn load_wallpaper() -> Option<Pixmap> {
     let is_image = |p: &str| {
         let l = p.to_ascii_lowercase();
         [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".jfif", ".gif", ".tif", ".tiff"].iter().any(|e| l.ends_with(e))
     };
     if let Some(p) = wallpaper_spi().filter(|p| is_image(p) && Path::new(p).exists()) {
-        if let Some(pm) = util::load_icon(&p, 1600, true) {
+        if let Some(pm) = picture(&p) {
             return Some(pm);
         }
     }
     // The transcoded copy is always the current wallpaper (JPEG without an extension).
     let tmp = std::env::temp_dir().join("macwin_wallpaper.jpg");
     std::fs::copy(transcoded(), &tmp).ok()?;
-    util::load_icon(&tmp.to_string_lossy(), 1600, true)
+    picture(&tmp.to_string_lossy())
 }
 
 fn box_blur(pm: &mut Pixmap, r: i32, passes: usize) {
@@ -180,8 +185,12 @@ impl Store {
         if key == self.key {
             return false;
         }
+        let img = load_wallpaper().map(Icon::new);
+        if img.is_none() && self.img.is_some() && wallpaper_spi().is_some() {
+            return false; // still being written: keep the old picture and try again
+        }
         self.key = key;
-        self.img = load_wallpaper().map(Icon::new);
+        self.img = img;
         self.cache.clear();
         true
     }

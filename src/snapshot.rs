@@ -85,11 +85,12 @@ pub fn run(dir: &str, scale: f32) {
         clock: Clock { h: 10, m: 9, wday: 5, day: 16, month: 1, year: 2026, sec: 32 },
         cursor: (-9999, -9999),
         fullscreen: false,
+        dock_up: false,
         cc_open: false,
         actions: Vec::new(),
         active_name: "File Explorer".into(),
         active_hwnd: HWND::default(),
-        stats: (0.34, 0.58, 9.3, 16.0),
+        load: sample_load(),
         mb_h: cfg.menubar.height,
         dock_bottom: mon.bottom,
         glass: Default::default(),
@@ -97,6 +98,8 @@ pub fn run(dir: &str, scale: f32) {
         fg_rect: None,
         apps: sample_apps(),
         used: Default::default(),
+        clips: vec!["Jl. Ganesa No. 10, Bandung".into(), "https://github.com/naandan/macwin".into(), "Rapat jam 10 di ruang 2".into()],
+        rates: crate::rates::Rates::sample(),
     };
     let media = Media { title: "Golden Hour".into(), artist: "Sample Artist".into(), source: "Media Player".into(), playing: true, art: Some(cover()), tint: Some(Rgba::rgb(255, 176, 92)), pos: 73.0, len: 214.0, at: None };
     let save = |pm: &Pixmap, name: &str| {
@@ -175,7 +178,7 @@ pub fn run(dir: &str, scale: f32) {
         save(&d, &format!("desktop_menu_{tag}"));
 
         // Every settings pane.
-        for (pane, name) in [(Pane::General, "general"), (Pane::Dock, "dock"), (Pane::MenuBar, "menubar"), (Pane::Control, "control"), (Pane::Notch, "notch"), (Pane::Launchpad, "launchpad"), (Pane::Notifications, "notifications"), (Pane::Widgets, "widgets")] {
+        for (pane, name) in [(Pane::General, "general"), (Pane::Dock, "dock"), (Pane::MenuBar, "menubar"), (Pane::Control, "control"), (Pane::Notch, "notch"), (Pane::Launchpad, "launchpad"), (Pane::Windows, "windows"), (Pane::Notifications, "notifications"), (Pane::Widgets, "widgets")] {
             let mut st = settings::Settings::new(&env, pane);
             let (x, y) = (st.surf.x, st.surf.y);
             let pm = st.snapshot(&env);
@@ -206,7 +209,7 @@ pub fn run(dir: &str, scale: f32) {
         for style in ["notch", "island"] {
             env.cfg.notch.style = style.into();
             notch.relayout(&env);
-            for m in 0..15u8 {
+            for m in 0..17u8 {
                 env.sys.media = matches!(m, 2..=4).then(|| media.clone());
                 let mut back = base.pm.clone();
                 stamp(&mut back, mb.snapshot(&env), 0, 0);
@@ -235,6 +238,19 @@ pub fn run(dir: &str, scale: f32) {
         env.cfg = cfg.clone();
         dock.set_cfg(cfg.clone(), &env);
 
+        {
+            let mut d = base.pm.clone();
+            let old = env.sys.media.replace(media.clone());
+            for (i, (kind, text)) in [("music", ""), ("photo", ""), ("notes", "Belanja: kopi, susu, roti\n\nTelepon Bu Rina soal kontrak sebelum jam tiga")].into_iter().enumerate() {
+                let c = WidgetCfg { kind: kind.into(), x: 400.0 + i as f32 * 176.0, y: 60.0, size: 164.0 };
+                let mut w = widgets::Widget::new(&env, i, &c);
+                w.sample(text, cover());
+                let (x, y) = (w.surf.x, w.surf.y);
+                stamp(&mut d, w.snapshot(&env), x, y);
+            }
+            env.sys.media = old;
+            save(&d, &format!("widgets_new_{tag}"));
+        }
         // Search, notifications, window previews.
         let desk = |dock: &mut dock::Dock, mb: &mut menubar::MenuBar| {
             let mut d = base.pm.clone();
@@ -249,6 +265,8 @@ pub fn run(dir: &str, scale: f32) {
         stamp(&mut d, sp.snapshot(&env, "ca"), x, y);
         save(&d, &format!("search_{tag}"));
         save(sp.snapshot(&env, "125000 * 12%"), &format!("search_sum_{tag}"));
+        save(sp.snapshot(&env, "100 usd to idr"), &format!("search_money_{tag}"));
+        save(sp.snapshot(&env, "clip"), &format!("search_clip_{tag}"));
 
         let mut d = desk(&mut dock, &mut mb);
         let mut nt = notify::Notifications::new(&env);
@@ -278,6 +296,36 @@ pub fn run(dir: &str, scale: f32) {
             save(&d, &format!("panel_{name}_{tag}"));
         }
 
+        // Windows
+        {
+            let icon = |n: &str| appicons::for_process(n).unwrap_or_else(|| appicons::letter("A"));
+            let open = |title: &str, exe: &str, l: i32, t: i32, w: i32, h: i32| {
+                let px = |v: i32| (v as f32 * s) as i32;
+                mission::Open { hwnd: HWND::default(), title: title.into(), icon: icon(exe), badge: None, frame: RECT { left: px(l), top: px(t), right: px(l + w), bottom: px(t + h) } }
+            };
+            let wins = vec![
+                open("Inbox", "outlook.exe", 60, 60, 900, 600),
+                open("macwin — Visual Studio Code", "code.exe", 200, 40, 1100, 720),
+                open("Downloads", "explorer.exe", 700, 300, 620, 420),
+                open("Terminal", "windowsterminal.exe", 40, 420, 640, 360),
+            ];
+            let mut m = mission::Mission::new(&env, wins, (vec!["Desktop 1".into(), "Work".into()], 0), false);
+            let mut back = base.pm.clone();
+            stamp(&mut back, m.snapshot(&env), 0, 0);
+            save(&back, &format!("mission_{tag}"));
+            let apps = [("Edge", "msedge.exe"), ("Visual Studio Code", "code.exe"), ("File Explorer", "explorer.exe"), ("Terminal", "windowsterminal.exe"), ("Settings", "systemsettings.exe")];
+            let apps = apps.map(|(n, e)| switcher::Entry { name: n.into(), icon: icon(e), badge: None, wins: vec![] }).into_iter().collect();
+            let mut sw = switcher::Switcher::new(&env, apps, true, false);
+            let (x, y) = (sw.surf.x, sw.surf.y);
+            let mut back = base.pm.clone();
+            stamp(&mut back, sw.snapshot(&env), x, y);
+            save(&back, &format!("switcher_{tag}"));
+        }
+        {
+            let mut l = look::Look::new(&env);
+            let pm = l.snapshot(&env, "C:\\Notes\\todo.md", include_str!("clip.rs"));
+            save(pm, &format!("look_{tag}"));
+        }
         let mut lp = launchpad::Launchpad::new(&env);
         save(lp.snapshot(), &format!("launchpad_{tag}"));
         save(locpicker::Picker::new(&env).snapshot(&env, "coblong"), &format!("location_{tag}"));
@@ -342,4 +390,20 @@ fn sample_notes() -> Vec<notify::Note> {
         n(3, "Photos", "photos.exe", "New memory", "A weekend in the mountains", 48),
         n(4, "Microsoft Store", "winstore.app.exe", "Updates installed", "3 apps were updated", 190),
     ]
+}
+
+/// A minute of made-up activity.
+fn sample_load() -> crate::meter::Load {
+    use crate::meter::{Sample, PAST};
+    let at = |i: usize| {
+        let t = i as f32 / 6.0;
+        Sample {
+            cpu: 0.3 + 0.14 * (t * 1.7).sin() + 0.1 * (t * 4.1).sin(),
+            ram: 0.56 + 0.02 * (t * 0.6).sin(),
+            down: (1.6 + 1.3 * (t * 0.9).sin()).max(0.02) * 1048576.0,
+            up: (0.3 + 0.25 * (t * 1.9).cos()).max(0.01) * 1048576.0,
+        }
+    };
+    let past: std::collections::VecDeque<Sample> = (0..PAST).map(at).collect();
+    crate::meter::Load { now: past[PAST - 1], ram_used: 9.3, ram_total: 16.0, disk_free: 212.0, disk_total: 476.0, past }
 }
