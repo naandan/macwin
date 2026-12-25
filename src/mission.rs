@@ -151,11 +151,16 @@ impl Mission {
             start: Instant::now(),
             w,
         };
-        if let Some(l) = &m.layer {
-            m.move_thumbs(0.0);
+        m.move_thumbs(0.0);
+        m
+    }
+
+    /// Take the keyboard; the pictures go above our own window.
+    pub fn open(&self, env: &Env) {
+        unsafe { util::bring_front(self.surf.hwnd) };
+        if let Some(l) = &self.layer {
             l.place(env.scr.mon);
         }
-        m
     }
 
     pub fn close(&mut self) {

@@ -98,6 +98,8 @@ pub fn run(dir: &str, scale: f32) {
         fg_rect: None,
         apps: sample_apps(),
         used: Default::default(),
+        clips: vec!["Jl. Ganesa No. 10, Bandung".into(), "https://github.com/naandan/macwin".into(), "Rapat jam 10 di ruang 2".into()],
+        rates: crate::rates::Rates::sample(),
     };
     let media = Media { title: "Golden Hour".into(), artist: "Sample Artist".into(), source: "Media Player".into(), playing: true, art: Some(cover()), tint: Some(Rgba::rgb(255, 176, 92)), pos: 73.0, len: 214.0, at: None };
     let save = |pm: &Pixmap, name: &str| {
@@ -250,6 +252,21 @@ pub fn run(dir: &str, scale: f32) {
         stamp(&mut d, sp.snapshot(&env, "ca"), x, y);
         save(&d, &format!("search_{tag}"));
         save(sp.snapshot(&env, "125000 * 12%"), &format!("search_sum_{tag}"));
+        save(sp.snapshot(&env, "100 usd to idr"), &format!("search_money_{tag}"));
+        save(sp.snapshot(&env, "clip"), &format!("search_clip_{tag}"));
+        {
+            let mut d = base.pm.clone();
+            let old = env.sys.media.replace(media.clone());
+            for (i, (kind, text)) in [("music", ""), ("photo", ""), ("notes", "Belanja: kopi, susu, roti\n\nTelepon Bu Rina soal kontrak sebelum jam tiga")].into_iter().enumerate() {
+                let c = WidgetCfg { kind: kind.into(), x: 400.0 + i as f32 * 176.0, y: 60.0, size: 164.0 };
+                let mut w = widgets::Widget::new(&env, i, &c);
+                w.sample(text, cover());
+                let (x, y) = (w.surf.x, w.surf.y);
+                stamp(&mut d, w.snapshot(&env), x, y);
+            }
+            env.sys.media = old;
+            save(&d, &format!("widgets_new_{tag}"));
+        }
 
         let mut d = desk(&mut dock, &mut mb);
         let mut nt = notify::Notifications::new(&env);
@@ -303,6 +320,11 @@ pub fn run(dir: &str, scale: f32) {
             let mut back = base.pm.clone();
             stamp(&mut back, sw.snapshot(&env), x, y);
             save(&back, &format!("switcher_{tag}"));
+        }
+        {
+            let mut l = look::Look::new(&env);
+            let pm = l.snapshot(&env, "C:\\Notes\\todo.md", include_str!("clip.rs"));
+            save(pm, &format!("look_{tag}"));
         }
         let mut lp = launchpad::Launchpad::new(&env);
         save(lp.snapshot(), &format!("launchpad_{tag}"));

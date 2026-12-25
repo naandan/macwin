@@ -56,7 +56,7 @@ impl Switcher {
         let n = apps.len().max(1) as f32;
         let cell = ((sw - 160.0 - 2.0 * PAD) / n).clamp(40.0, 116.0);
         let (w, h) = (n * cell + 2.0 * PAD + 2.0 * M, cell + 2.0 * PAD + NAME + 2.0 * M);
-        let mut surf = Surface::window("MacWin Switcher", w, h, s, true);
+        let mut surf = Surface::new("MacWin Switcher", w, h, s, false);
         surf.resize(w, h, s);
         surf.x = m.left + (m.right - m.left - surf.cv.pm.width() as i32) / 2;
         surf.y = m.top + (m.bottom - m.top - surf.cv.pm.height() as i32) / 2;
@@ -110,11 +110,7 @@ impl Switcher {
             self.paint(env);
             self.surf.present(1.0, 0);
         }
-        if !self.shown {
-            self.shown = true;
-            // For Esc and the arrow keys.
-            self.surf.activate();
-        }
+        self.shown = true;
         true
     }
 

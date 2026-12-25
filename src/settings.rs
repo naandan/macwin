@@ -109,6 +109,8 @@ enum Flag {
     NotchPrayer,
     NotchSystem,
     AltTab,
+    QuickLook,
+    Clipboard,
     WinTab,
     NotchPrayerAlerts,
     NotchAlerts,
@@ -227,6 +229,8 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::Previews => &mut c.dock.previews,
         Flag::NotchPrayer => &mut c.notch.show_prayer,
         Flag::NotchSystem => &mut c.notch.show_system,
+        Flag::QuickLook => &mut c.windows.quick_look,
+        Flag::Clipboard => &mut c.search.clipboard,
         Flag::AltTab => &mut c.windows.alt_tab,
         Flag::WinTab => &mut c.windows.win_tab,
         Flag::NotchPrayerAlerts => &mut c.notch.prayer_alerts,
@@ -447,6 +451,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     vec![
                         RowDef("Shortcut", note, Seg(Choice::Hotkey, &[("ctrl", "Ctrl+Space"), ("alt", "Alt+Space"), ("off", "Off")])),
                         RowDef("Find files", "Desktop, Documents, Downloads, Pictures, Music, Videos", Toggle(Flag::SearchFiles)),
+                        RowDef("Clipboard history", "Type “clip” to see it. Never saved to disk", Toggle(Flag::Clipboard)),
                         RowDef("Offer a web search", "", Toggle(Flag::SearchWeb)),
                         RowDef("Preview", "", Button("Open Search", ID_SEARCH)),
                     ],
@@ -464,6 +469,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     ],
                 ),
                 ("App Switcher", vec![RowDef("Alt+Tab shows apps", "Alt+` goes through the windows of one app", Toggle(Flag::AltTab))]),
+                ("Quick Look", vec![RowDef("Space shows the selected file", "In File Explorer and on the desktop", Toggle(Flag::QuickLook))]),
                 (
                     "Hot Corners",
                     vec![

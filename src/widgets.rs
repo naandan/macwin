@@ -4,16 +4,23 @@
 //! Widgets are laid out on a fixed SIZE grid; resizing only changes the canvas scale.
 
 use std::f32::consts::TAU;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tiny_skia::Pixmap;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::config::{snap_widget, WidgetCfg, WIDGET_MAX, WIDGET_MIN};
+use crate::config::{self, snap_widget, WidgetCfg, WIDGET_MAX, WIDGET_MIN};
 use crate::gfx::*;
 use crate::glass;
 use crate::prayer;
 use crate::symbols::Sym;
-use crate::sys::Weather;
+use crate::sys::{self, Cmd, Weather};
+use crate::util;
 use crate::win::Surface;
 use crate::{Action, Env, MenuKind};
 
@@ -41,6 +48,12 @@ pub struct Widget {
     /// While resizing: top-left corner of the card (physical) and pointer-to-edge offset.
     anchor: (f32, f32, f32),
     near_corner: bool,
+    /// Text of the note, or path of the photo.
+    text: String,
+    photo: Option<Arc<Pixmap>>,
+    incoming: Option<Receiver<Option<(PathBuf, Pixmap)>>>,
+    /// When to look at the note or change the photo.
+    next: Instant,
     /// Outline of the grid cell a dragged widget would land in.
     ghost: Option<Surface>,
 }
@@ -59,6 +72,10 @@ impl Widget {
             resizing: false,
             anchor: (0.0, 0.0, 0.0),
             near_corner: false,
+            text: String::new(),
+            photo: None,
+            incoming: None,
+            next: Instant::now(),
             ghost: None,
         };
         w.surf.keep_in_peek();
@@ -100,6 +117,7 @@ impl Widget {
             return;
         }
         self.near_corner = self.at_corner(env.cursor);
+        self.refresh(env);
         let c = &env.clock;
         let key = format!(
             "{}|{}|{}|{}|{}",
@@ -114,7 +132,8 @@ impl Widget {
                 "prayer" => format!("{}{}{:?}", c.hm(), env.cfg.location.city, env.sys.weather.as_ref().map(|w| w.utc_offset)),
                 "battery" => format!("{:?}", env.battery),
                 "system" => format!("{:.0}{:.0}", env.load.now.cpu * 100.0, env.load.now.ram * 100.0),
-                _ => String::new(),
+                "music" => env.sys.media.as_ref().map(|m| format!("{}{}{}{}", m.title, m.artist, m.playing, m.art.is_some())).unwrap_or_default(),
+                _ => self.text.clone(),
             }
         );
         if key == self.key && self.surf.is_visible() {
@@ -127,6 +146,51 @@ impl Widget {
         if first {
             self.surf.place_above_desktop();
         }
+    }
+
+    /// Notes and photos come from files.
+    fn refresh(&mut self, env: &Env) {
+        if let Some(r) = self.incoming.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.incoming = None;
+            if let Some((p, pm)) = r {
+                self.text = p.to_string_lossy().to_string();
+                self.photo = Some(Arc::new(pm));
+                self.key.clear();
+            }
+        }
+        if Instant::now() < self.next {
+            return;
+        }
+        match self.kind.as_str() {
+            "notes" => {
+                self.next = Instant::now() + Duration::from_secs(1);
+                self.text = std::fs::read_to_string(notes_path()).unwrap_or_default().chars().take(1500).collect();
+            }
+            "photo" => {
+                self.next = Instant::now() + Duration::from_secs(1800);
+                let (dir, last) = (photo_folder(env), self.text.clone());
+                let (tx, rx) = channel();
+                self.incoming = Some(rx);
+                std::thread::spawn(move || {
+                    let mut all = Vec::new();
+                    photos(&dir, 0, &mut all);
+                    all.retain(|p| p.to_string_lossy() != last);
+                    let n = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.subsec_nanos() as usize / 100);
+                    let found = (0..all.len().min(5)).find_map(|i| {
+                        let p = &all[(n + i * 7) % all.len()];
+                        Some((p.clone(), sys::picture(&p.to_string_lossy(), 900)?.0))
+                    });
+                    let _ = tx.send(found);
+                });
+            }
+            _ => self.next = Instant::now() + Duration::from_secs(3600),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn sample(&mut self, text: &str, photo: Arc<Pixmap>) {
+        self.text = text.into();
+        self.photo = Some(photo);
     }
 
     pub fn snapshot(&mut self, env: &Env) -> &tiny_skia::Pixmap {
@@ -146,6 +210,9 @@ impl Widget {
             "battery" => batteries(cv, env, o),
             "system" => system(cv, env, o),
             "prayer" => prayers(cv, env, o),
+            "music" => music(cv, env, o),
+            "photo" => photo(cv, env, o, self.photo.as_deref()),
+            "notes" => notes(cv, env, o, &self.text),
             _ => {
                 cv.rrect(M, M, SIZE, SIZE, R, Rgba(60, 60, 64, 230));
                 cv.text(M + SIZE / 2.0, M + SIZE / 2.0, &self.kind, 13.0, W::Regular, WHITE, Align::Center);
@@ -227,6 +294,17 @@ impl Widget {
                         self.paint(env);
                         self.surf.present(1.0, 0);
                         self.report(env);
+                    } else if self.kind == "music" && env.sys.media.is_some() && self.surf.local(c).1 > M + SIZE - 52.0 {
+                        let third = ((self.surf.local(c).0 - M) / SIZE * 3.0) as i32;
+                        env.actions.push(Action::Sys([Cmd::Prev, Cmd::PlayPause, Cmd::Next][third.clamp(0, 2) as usize].clone()));
+                    } else if self.kind == "photo" {
+                        env.actions.push(Action::Open(if self.text.is_empty() { photo_folder(env).to_string_lossy().to_string() } else { self.text.clone() }));
+                    } else if self.kind == "notes" {
+                        if !notes_path().exists() {
+                            let _ = std::fs::create_dir_all(config::dir());
+                            let _ = std::fs::write(notes_path(), "");
+                        }
+                        env.actions.push(Action::Open(notes_path().to_string_lossy().to_string()));
                     } else {
                         let target = match self.kind.as_str() {
                             "clock" => "ms-clock:",
@@ -565,6 +643,104 @@ fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
         cv.text(cx, cy + 5.0, &format!("{:.0}%", v * 100.0), 13.0, W::Semibold, fg, Align::Center);
         cv.text(cx, M + 133.0, label, 11.0, W::Semibold, fg, Align::Center);
         cv.text(cx, M + 148.0, &detail, 9.5, W::Regular, sub, Align::Center);
+    }
+}
+
+// ---------------------------------------------------------------- music, photos, notes
+
+fn music(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
+    let (fg, sub) = bg(cv, env, o);
+    let (x, w) = (M + 14.0, SIZE - 28.0);
+    let Some(m) = &env.sys.media else {
+        cv.sym(M + SIZE / 2.0, M + 66.0, Sym::Music, 38.0, sub);
+        cv.text(M + SIZE / 2.0, M + 112.0, "Not Playing", 13.5, W::Semibold, fg, Align::Center);
+        return;
+    };
+    crate::island::art(cv, m, x, M + 14.0, 58.0, 9.0, 1.0);
+    cv.sym(M + SIZE - 22.0, M + 22.0, Sym::Music, 13.0, sub);
+    cv.text_fit(x, M + 91.0, &m.title, 13.0, W::Semibold, fg, w);
+    cv.text_fit(x, M + 107.0, &m.artist, 11.5, W::Regular, sub, w);
+    let cy = M + SIZE - 28.0;
+    for (i, (s, z)) in [(Sym::Prev, 19.0), (if m.playing { Sym::Pause } else { Sym::Play }, 23.0), (Sym::Next, 19.0)].into_iter().enumerate() {
+        cv.sym(M + SIZE * (i as f32 + 0.5) / 3.0, cy, s, z, fg);
+    }
+}
+
+fn photo_folder(env: &Env) -> PathBuf {
+    match env.cfg.photos.trim() {
+        "" => util::pictures().unwrap_or_default(),
+        p => PathBuf::from(config::expand_env(p)),
+    }
+}
+
+fn photos(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(t) = e.file_type() else { continue };
+        if t.is_dir() {
+            if depth < 4 && !e.file_name().to_string_lossy().starts_with('.') {
+                photos(&p, depth + 1, out);
+            }
+        } else if p.extension().is_some_and(|x| ["jpg", "jpeg", "png", "webp", "heic"].iter().any(|k| x.eq_ignore_ascii_case(k))) {
+            out.push(p);
+        }
+        if out.len() >= 5000 {
+            return;
+        }
+    }
+}
+
+fn photo(cv: &mut Canvas, env: &Env, o: (i32, i32), pm: Option<&Pixmap>) {
+    let Some(pm) = pm else {
+        let (fg, sub) = bg(cv, env, o);
+        cv.sym(M + SIZE / 2.0, M + 66.0, Sym::Viewfinder, 38.0, sub);
+        cv.text(M + SIZE / 2.0, M + 112.0, "No Photos", 13.5, W::Semibold, fg, Align::Center);
+        cv.text(M + SIZE / 2.0, M + 128.0, "Add some to Pictures", 10.5, W::Regular, sub, Align::Center);
+        return;
+    };
+    let (w, h) = (pm.width() as f32, pm.height() as f32);
+    let k = SIZE / w.min(h);
+    if let Some(p) = rrect_path(M, M, SIZE, SIZE, R) {
+        // Tall pictures: the upper part, where faces are.
+        cv.image_path(pm, &p, M + (SIZE - w * k) / 2.0, M + (SIZE - h * k) * if h > w { 0.3 } else { 0.5 }, w * k, h * k, 1.0);
+    }
+    glass::edge(cv, M, M, SIZE, SIZE, R, env.dark);
+}
+
+fn notes_path() -> PathBuf {
+    config::dir().join("notes.txt")
+}
+
+/// Text broken into lines of at most `w`.
+fn wrap(cv: &Canvas, t: &str, size: f32, w: f32, max: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in t.lines() {
+        let mut cur = String::new();
+        for word in l.split_whitespace() {
+            let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if !cur.is_empty() && cv.measure(&next, size, W::Regular) > w {
+                out.push(std::mem::replace(&mut cur, word.to_string()));
+            } else {
+                cur = next;
+            }
+            if out.len() >= max {
+                return out;
+            }
+        }
+        out.push(cur);
+    }
+    out.truncate(max);
+    out
+}
+
+fn notes(cv: &mut Canvas, env: &Env, o: (i32, i32), text: &str) {
+    let (fg, sub) = bg(cv, env, o);
+    cv.text(M + 14.0, M + 24.0, "Notes", 13.5, W::Semibold, Rgba(255, 179, 0, 255), Align::Left);
+    let empty = text.trim().is_empty();
+    let t = if empty { "Click to write a note." } else { text.trim() };
+    for (i, l) in wrap(cv, t, 12.0, SIZE - 28.0, 7).iter().enumerate() {
+        cv.text_fit(M + 14.0, M + 46.0 + i as f32 * 16.5, l, 12.0, W::Regular, if empty { sub } else { fg }, SIZE - 28.0);
     }
 }
 

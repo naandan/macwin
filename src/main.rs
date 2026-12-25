@@ -5,6 +5,7 @@ mod apps;
 mod audio;
 mod bright;
 mod browser;
+mod clip;
 mod config;
 mod control;
 mod dialog;
@@ -16,6 +17,8 @@ mod hello;
 mod http;
 mod island;
 mod layer;
+mod look;
+mod keys;
 mod launchpad;
 mod locpicker;
 mod menu;
@@ -28,6 +31,7 @@ mod pager;
 mod panel;
 mod places;
 mod prayer;
+mod rates;
 mod preview;
 mod settings;
 mod snapshot;
@@ -59,6 +63,7 @@ use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CON
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_TOP, HDROP};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::{AppEntry, Config, WIDGET_KINDS};
@@ -130,6 +135,9 @@ pub enum Action {
 
 /// Shared, per-tick snapshot of the world handed to every surface.
 pub struct Env {
+    /// Copied texts, the newest first.
+    pub clips: Vec<String>,
+    pub rates: rates::Rates,
     pub scr: Screen,
     pub cfg: Config,
     pub dark: bool,
@@ -199,6 +207,9 @@ struct App {
     corner: Option<(usize, Instant, bool)>,
     /// Shortcuts Windows let us have, for `state`.
     keys_taken: String,
+    look: look::Look,
+    /// The clipboard changed: how often to try reading it.
+    clip_tries: u8,
     last_frame: Instant,
     last_vol_poll: Instant,
     last_slow: Instant,
@@ -231,6 +242,10 @@ const HK_SWITCH_BACK: i32 = 6;
 const HK_NEXT_WINDOW: i32 = 7;
 const HK_MISSION: i32 = 8;
 const HK_WIN_TAB: i32 = 9;
+/// Posted by the keyboard hook, with the key in lParam.
+const HK_SWITCH_KEY: i32 = 10;
+const HK_LOOK: i32 = 11;
+const HK_ESCAPE_LOOK: i32 = 12;
 /// Posted to start dragging a file out: it runs a message loop of its own.
 const DRAG_OUT: u32 = WM_APP + 20;
 /// Time for the next frame.
@@ -273,12 +288,15 @@ impl App {
             fg_rect: None,
             apps: list,
             used: load_used(),
+            clips: Vec::new(),
+            rates: Default::default(),
         };
         set_style(&cfg.appearance);
         let dock = dock::Dock::new(cfg.clone(), &mut env);
         let cc = control::Control::new(&env);
         let notify = notify::Notifications::new(&env);
         let osd = osd::Osd::new(&env);
+        let look = look::Look::new(&env);
         let mut app = App {
             cfg,
             pace: Vec::new(),
@@ -305,6 +323,8 @@ impl App {
             switcher: None,
             corner: None,
             keys_taken: String::new(),
+            look,
+            clip_tries: 0,
             last_frame: Instant::now(),
             last_vol_poll: Instant::now(),
             last_slow: Instant::now() - Duration::from_secs(10),
@@ -329,6 +349,9 @@ impl App {
         app.rebuild();
         app.register_search();
         app.register_windows_keys();
+        unsafe {
+            let _ = AddClipboardFormatListener(app.host.hwnd);
+        }
         if app.cfg.notch.hello {
             if let Some(i) = &mut app.island {
                 i.say_hello();
@@ -399,14 +422,11 @@ impl App {
         }
     }
 
-    /// (Re)claim Alt+Tab and Win+Tab.
+    /// (Re)claim the window shortcuts.
     fn register_windows_keys(&mut self) {
         let w = &self.cfg.windows;
         let list = [
-            (HK_SWITCH, MOD_ALT, VK_TAB, w.alt_tab),
-            (HK_SWITCH_BACK, MOD_ALT | MOD_SHIFT, VK_TAB, w.alt_tab),
             (HK_NEXT_WINDOW, MOD_ALT, VK_OEM_3, w.alt_tab),
-            (HK_WIN_TAB, MOD_WIN, VK_TAB, w.win_tab),
             (HK_MISSION, MOD_CONTROL | MOD_ALT, VK_UP, true),
         ];
         self.keys_taken.clear();
@@ -419,11 +439,11 @@ impl App {
                 }
             }
         }
+        keys::update(self.host.hwnd, &self.cfg);
+        self.keys_taken += &format!("hook={}", keys::active());
     }
 
     fn switch_apps(&mut self, back: bool) {
-        // An unused key: without it the app in front takes the lone Alt as "open the menu".
-        util::send_keys(&[], VIRTUAL_KEY(0xE8));
         if let Some(s) = &mut self.switcher {
             s.step(back);
             return;
@@ -434,10 +454,12 @@ impl App {
         }
         let current = apps[0].wins.contains(&util::foreground());
         self.switcher = Some(switcher::Switcher::new(&self.env, apps, current, back));
+        keys::SWITCHING.store(true, Ordering::Relaxed);
     }
 
     /// Alt+`: the window of the front app that was used longest ago.
     fn next_window(&mut self) {
+        // An unused key: without it the app in front takes the lone Alt as "open the menu".
         util::send_keys(&[], VIRTUAL_KEY(0xE8));
         let fg = util::foreground();
         if let Some(h) = self.dock.open_apps().iter().find(|a| a.wins.contains(&fg)).and_then(|a| a.wins.last()).filter(|h| **h != fg) {
@@ -454,7 +476,7 @@ impl App {
         let wins = self.dock.open_windows(self.env.scr.mon);
         let mut m = mission::Mission::new(&self.env, wins, util::virtual_desktops(), true);
         m.tick(&mut self.env, 0.001);
-        m.surf.activate();
+        m.open(&self.env);
         // They stay usable, as on macOS.
         for s in [Some(&self.dock.surf), self.menubar.as_ref().map(|b| &b.surf), self.island.as_ref().map(|i| &i.surf)].into_iter().flatten() {
             s.raise();
@@ -559,6 +581,9 @@ impl App {
                 i.relayout(&self.env);
             }
         }
+        if !self.cfg.search.clipboard {
+            self.env.clips.clear();
+        }
         if hotkey {
             self.register_search();
             self.register_windows_keys();
@@ -611,6 +636,7 @@ impl App {
         v.extend(self.preview.iter().map(|d| d.surf.hwnd));
         v.extend(self.panel.iter().map(|d| d.surf.hwnd));
         v.push(self.osd.surf.hwnd);
+        v.push(self.look.surf.hwnd);
         if let Some(i) = &self.island {
             v.push(i.surf.hwnd);
         }
@@ -725,6 +751,11 @@ impl App {
         }
         if self.switcher.as_mut().is_some_and(|m| !m.tick(&self.env)) {
             self.switcher = None;
+            keys::SWITCHING.store(false, Ordering::Relaxed);
+        }
+        self.look.tick(&self.env, dt);
+        if self.clip_tries > 0 {
+            self.clip_tries = if clip::add(&mut self.env.clips) { 0 } else { self.clip_tries - 1 };
         }
 
         // Click outside the Control Center closes it.
@@ -959,6 +990,8 @@ impl App {
             s += &l.state();
         }
         s += &format!("keys {}\n", self.keys_taken);
+        s += &format!("clips {}\n", self.env.clips.len());
+        s += &self.look.state();
         if let Some(m) = &self.mission {
             s += &m.state();
         }
@@ -982,7 +1015,9 @@ impl App {
     }
 
     fn wheel(&mut self, hwnd: HWND, d: i32) {
-        if let Some(i) = self.island.as_mut().filter(|i| i.surf.hwnd == hwnd) {
+        if self.look.surf.hwnd == hwnd {
+            self.look.wheel(d);
+        } else if let Some(i) = self.island.as_mut().filter(|i| i.surf.hwnd == hwnd) {
             i.wheel(d);
         } else if let Some(s) = self.settings.as_mut().filter(|s| s.surf.hwnd == hwnd) {
             s.wheel(d);
@@ -1113,6 +1148,8 @@ impl App {
             d.mouse(&mut self.env, msg, lx, ly);
         } else if let Some(d) = self.switcher.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.mouse(&self.env, msg);
+        } else if hwnd == self.look.surf.hwnd {
+            self.look.mouse(&mut self.env, msg);
         } else if let Some(d) = self.spotlight.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.mouse(&mut self.env, msg, lx, ly);
         } else if let Some(d) = self.picker.as_mut().filter(|d| d.surf.hwnd == hwnd) {
@@ -1157,8 +1194,6 @@ impl App {
             }
         } else if let Some(d) = self.mission.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.key(&mut self.env, k);
-        } else if let Some(d) = self.switcher.as_mut().filter(|d| d.surf.hwnd == hwnd) {
-            d.key(k);
         } else if let Some(d) = self.spotlight.as_mut().filter(|d| d.surf.hwnd == hwnd) {
             d.key(&mut self.env, k);
         } else if let Some(d) = self.picker.as_mut().filter(|d| d.surf.hwnd == hwnd) {
@@ -1201,8 +1236,15 @@ impl App {
         }
     }
 
-    fn hotkey(&mut self, id: i32) {
+    fn hotkey(&mut self, id: i32, key: u16) {
         match id {
+            HK_SWITCH_KEY => {
+                if let Some(s) = &mut self.switcher {
+                    s.key(VIRTUAL_KEY(key));
+                }
+            }
+            HK_LOOK => self.look.toggle(util::foreground()),
+            HK_ESCAPE_LOOK => self.look.close(),
             HK_CC => self.toggle_cc(),
             HK_QUIT => unsafe { PostQuitMessage(0) },
             HK_DOCK => self.dock.toggle_hidden(),
@@ -1226,6 +1268,7 @@ impl App {
         self.launchpad = None;
         self.spotlight = None;
         self.mission = None;
+        self.look.close();
         self.panel = None;
         self.refresh_look();
         for (w, c) in self.widgets.iter_mut().zip(&self.cfg.widgets) {
@@ -1984,19 +2027,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return LRESULT(0);
         }
         WM_HOTKEY => {
-            with_app(|a| a.hotkey(wp.0 as i32));
+            with_app(|a| a.hotkey(wp.0 as i32, lp.0 as u16));
             return LRESULT(0);
         }
-        // Alt is down while the app switcher is open.
-        WM_SYSKEYDOWN if wp.0 != VK_F4.0 as usize && win::Surface::takes_focus(hwnd) => {
-            with_app(|a| {
-                if a.switcher.as_ref().is_some_and(|s| s.surf.hwnd == hwnd) {
-                    a.key(hwnd, VIRTUAL_KEY(wp.0 as u16));
-                }
-            });
+        WM_CLIPBOARDUPDATE => {
+            with_app(|a| a.clip_tries = if a.cfg.search.clipboard { 30 } else { 0 });
             return LRESULT(0);
         }
-        WM_SYSKEYUP | WM_SYSCHAR if win::Surface::takes_focus(hwnd) => return LRESULT(0),
         WM_KEYDOWN => {
             with_app(|a| a.key(hwnd, VIRTUAL_KEY(wp.0 as u16)));
             return LRESULT(0);

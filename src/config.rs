@@ -41,6 +41,9 @@ pub struct Config {
     /// Dropped widgets line up on a grid instead of staying anywhere.
     #[serde(default = "yes")]
     pub widget_grid: bool,
+    /// Folder of the Photos widget; empty for Pictures.
+    #[serde(default)]
+    pub photos: String,
     #[serde(default)]
     pub widgets: Vec<WidgetCfg>,
     #[serde(default)]
@@ -324,11 +327,13 @@ pub struct SearchCfg {
     pub hotkey: String,
     pub files: bool,
     pub web: bool,
+    /// Remember copied texts (in memory) so "clip" finds them.
+    pub clipboard: bool,
 }
 
 impl Default for SearchCfg {
     fn default() -> Self {
-        SearchCfg { hotkey: "ctrl".into(), files: true, web: true }
+        SearchCfg { hotkey: "ctrl".into(), files: true, web: true, clipboard: true }
     }
 }
 
@@ -339,6 +344,8 @@ pub struct WindowsCfg {
     pub alt_tab: bool,
     /// Win+Tab opens Mission Control.
     pub win_tab: bool,
+    /// Space on a file in Explorer shows it.
+    pub quick_look: bool,
     /// Screen corners: "off", "mission", "desktop", "apps" or "lock".
     pub top_left: String,
     pub top_right: String,
@@ -349,7 +356,7 @@ pub struct WindowsCfg {
 impl Default for WindowsCfg {
     fn default() -> Self {
         let off = || "off".to_string();
-        WindowsCfg { alt_tab: true, win_tab: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
+        WindowsCfg { alt_tab: true, win_tab: true, quick_look: true, top_left: off(), top_right: off(), bottom_left: off(), bottom_right: off() }
     }
 }
 
@@ -415,18 +422,21 @@ pub const CITIES: [(&str, f64, f64); 22] = [
     ("New York", 40.7128, -74.0060),
 ];
 
-pub const WIDGET_KINDS: [(&str, &str); 6] = [
+pub const WIDGET_KINDS: [(&str, &str); 9] = [
     ("clock", "Clock"),
     ("calendar", "Calendar"),
     ("weather", "Weather"),
     ("battery", "Batteries"),
     ("system", "System Monitor"),
     ("prayer", "Prayer Times"),
+    ("music", "Now Playing"),
+    ("photo", "Photos"),
+    ("notes", "Notes"),
 ];
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct WidgetCfg {
-    /// clock | calendar | weather | battery | system | prayer
+    /// clock | calendar | weather | battery | system | prayer | music | photo | notes
     pub kind: String,
     /// Position in logical pixels from the top-left of the primary monitor.
     pub x: f32,

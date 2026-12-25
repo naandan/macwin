@@ -1373,7 +1373,7 @@ fn page_system(cv: &mut Canvas, env: &Env, r: Rect) {
     cv.rrect(bx, c.y + 56.0, (bw * used).max(6.0), 6.0, 3.0, if used > 0.92 { RED } else { orange });
 }
 
-fn art(cv: &mut Canvas, m: &Media, x: f32, y: f32, sz: f32, r: f32, a: f32) {
+pub fn art(cv: &mut Canvas, m: &Media, x: f32, y: f32, sz: f32, r: f32, a: f32) {
     match &m.art {
         Some(img) => cv.image(img, x, y, sz, sz, r, a),
         None => {

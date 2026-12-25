@@ -396,6 +396,37 @@ pub fn load_icon(path: &str, size: i32, allow_thumbnail: bool) -> Option<Pixmap>
     }
 }
 
+/// Explorer's preview picture of a file; None if there is only an icon.
+pub fn thumbnail(path: &str, size: i32) -> Option<Pixmap> {
+    let p = HSTRING::from(path);
+    unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&p), None).ok()?;
+        let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY).ok()?;
+        let pm = hbitmap_to_pixmap(hbmp);
+        let _ = DeleteObject(hbmp);
+        pm
+    }
+}
+
+/// Currency of this PC's region, like "IDR".
+pub fn home_currency() -> String {
+    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_SINTLSYMBOL};
+    let mut b = [0u16; 16];
+    let n = unsafe { GetLocaleInfoEx(None, LOCALE_SINTLSYMBOL, Some(&mut b)) };
+    let s = String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]);
+    if s.len() == 3 { s } else { "USD".into() }
+}
+
+/// The user's Pictures folder.
+pub fn pictures() -> Option<std::path::PathBuf> {
+    unsafe {
+        let p = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        s.map(std::path::PathBuf::from)
+    }
+}
+
 /// Windows puts icons that are too small for the requested size in the middle of an empty
 /// square with a thin frame: something along all four edges, then nothing, then the icon.
 pub fn framed(pm: &Pixmap) -> bool {
