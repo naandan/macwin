@@ -238,6 +238,19 @@ pub fn run(dir: &str, scale: f32) {
         env.cfg = cfg.clone();
         dock.set_cfg(cfg.clone(), &env);
 
+        {
+            let mut d = base.pm.clone();
+            let old = env.sys.media.replace(media.clone());
+            for (i, (kind, text)) in [("music", ""), ("photo", ""), ("notes", "Belanja: kopi, susu, roti\n\nTelepon Bu Rina soal kontrak sebelum jam tiga")].into_iter().enumerate() {
+                let c = WidgetCfg { kind: kind.into(), x: 400.0 + i as f32 * 176.0, y: 60.0, size: 164.0 };
+                let mut w = widgets::Widget::new(&env, i, &c);
+                w.sample(text, cover());
+                let (x, y) = (w.surf.x, w.surf.y);
+                stamp(&mut d, w.snapshot(&env), x, y);
+            }
+            env.sys.media = old;
+            save(&d, &format!("widgets_new_{tag}"));
+        }
         // Search, notifications, window previews.
         let desk = |dock: &mut dock::Dock, mb: &mut menubar::MenuBar| {
             let mut d = base.pm.clone();
@@ -254,19 +267,6 @@ pub fn run(dir: &str, scale: f32) {
         save(sp.snapshot(&env, "125000 * 12%"), &format!("search_sum_{tag}"));
         save(sp.snapshot(&env, "100 usd to idr"), &format!("search_money_{tag}"));
         save(sp.snapshot(&env, "clip"), &format!("search_clip_{tag}"));
-        {
-            let mut d = base.pm.clone();
-            let old = env.sys.media.replace(media.clone());
-            for (i, (kind, text)) in [("music", ""), ("photo", ""), ("notes", "Belanja: kopi, susu, roti\n\nTelepon Bu Rina soal kontrak sebelum jam tiga")].into_iter().enumerate() {
-                let c = WidgetCfg { kind: kind.into(), x: 400.0 + i as f32 * 176.0, y: 60.0, size: 164.0 };
-                let mut w = widgets::Widget::new(&env, i, &c);
-                w.sample(text, cover());
-                let (x, y) = (w.surf.x, w.surf.y);
-                stamp(&mut d, w.snapshot(&env), x, y);
-            }
-            env.sys.media = old;
-            save(&d, &format!("widgets_new_{tag}"));
-        }
 
         let mut d = desk(&mut dock, &mut mb);
         let mut nt = notify::Notifications::new(&env);
