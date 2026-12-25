@@ -638,7 +638,7 @@ impl Dock {
             let p = self.base_panel;
             lx >= p.x && lx <= p.x + p.w && ly >= p.y && ly <= p.y + p.h + bottom
         };
-        let visible = !self.hidden && self.auto_visible(env);
+        let visible = !self.hidden && (env.genie || self.auto_visible(env));
         let dragging = self.drag.as_ref().is_some_and(|d| d.active);
         self.hovering = (inside || dragging) && visible && self.show_t > 0.6;
         if self.hovering && ((lx - self.mx).abs() > 0.01 || (ly - self.my).abs() > 0.01) {

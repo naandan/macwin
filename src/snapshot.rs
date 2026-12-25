@@ -85,6 +85,7 @@ pub fn run(dir: &str, scale: f32) {
         clock: Clock { h: 10, m: 9, wday: 5, day: 16, month: 1, year: 2026, sec: 32 },
         cursor: (-9999, -9999),
         fullscreen: false,
+        genie: false,
         cc_open: false,
         actions: Vec::new(),
         active_name: "File Explorer".into(),

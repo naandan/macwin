@@ -84,7 +84,7 @@ function Burst($n) {
   $g.Dispose(); $o.Save("$T\$n.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg); "at $at"; Sheet $n
 }
 function Blinks($name, $exe) {
-  $p = Start-Process $exe -PassThru -RedirectStandardError "$T\err_$name.txt"; Start-Sleep 9
+  $p = Start-Process $exe -PassThru -WindowStyle Hidden -RedirectStandardError "$T\err_$name.txt"; Start-Sleep 9
   $h = [V]::FindWindow("MacWinLayer", "MacWin Host")
   [V]::Watch(100, 100); Start-Sleep 5; "$name idle       : $([V]::Stop())"
   [V]::Watch(100, 100); foreach ($i in 1..4) { "key" | Out-Null; Key 0x44 @(0x5B); Start-Sleep -m 1800 }; "$name show desktop: $([V]::Stop())"
@@ -105,8 +105,8 @@ $h = (Get-Process notepad | Where-Object MainWindowHandle -ne 0)[0].MainWindowHa
 State "^genie"
 [V]::ShowWindowAsync($h, 6) | Out-Null; Burst "min"; State "^genie"
 $d = [int]((State "^dock.*Notepad|^item.*Notepad") -replace '.*x=(\d+).*', '$1'); "dock x=$d"
-if ($d) { MoveTo $d 730; Start-Sleep -m 600; Click; Burst "open"; "front: $(Fg)"; State "^genie" }
-"--- meter"; State "^speed"; Invoke-WebRequest "https://github.com/naandan/macwin/releases/download/v1.1.0/SHA256SUMS" -OutFile "$T\x" -ErrorAction SilentlyContinue
+if ($d) { MoveTo $d 767; Start-Sleep 1; MoveTo $d 730; Start-Sleep -m 500; Click; Burst "open"; "front: $(Fg)"; State "^genie" }
+"--- meter"; State "^speed"
 MoveTo 512 10; Start-Sleep 2; Shot "notch"
 Bars "running"; & $Exe --quit; Start-Sleep 3; "Quit cleanly: $($mac.HasExited) $($mac.ExitCode)"; Bars "after quit"
 Get-Content "$T\err_new.txt"

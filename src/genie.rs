@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::util;
 
 const CLASS: PCWSTR = w!("MacWinGenie");
-const ROWS: usize = 72;
+const ROWS: usize = 150;
 const SECS: f32 = 0.42;
 
 /// Animations wanted (setting), for `open`.
@@ -108,8 +108,10 @@ impl Run {
                 ..Default::default()
             };
             RegisterClassExW(&wc); // fails harmlessly the second time
-            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP;
             let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, None, None, inst, None)?;
+            // Layered and transparent: clicks go through to the windows below.
+            let _ = SetLayeredWindowAttributes(host, COLORREF(0), 255, LWA_ALPHA);
             let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
             let mut run = Run { hwnd, host, rows: Vec::new(), size: (0, 0), from: rel(frame), to: rel(icon), genie, open, start: Instant::now() };
             for _ in 0..if genie { ROWS } else { 1 } {
@@ -240,6 +242,10 @@ impl Genie {
                 }
             }
         }
+    }
+
+    pub fn running(&self) -> bool {
+        self.run.is_some()
     }
 
     pub fn tick(&mut self) {

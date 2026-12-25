@@ -143,6 +143,8 @@ pub struct Env {
     pub clock: Clock,
     pub cursor: (i32, i32),
     pub fullscreen: bool,
+    /// A window is on its way into or out of the Dock.
+    pub genie: bool,
     pub cc_open: bool,
     pub actions: Vec<Action>,
     pub active_name: String,
@@ -244,6 +246,7 @@ impl App {
             clock: util::clock(),
             cursor: (0, 0),
             fullscreen: false,
+            genie: false,
             cc_open: false,
             actions: Vec::new(),
             active_name: "File Explorer".into(),
@@ -605,6 +608,7 @@ impl App {
             self.genie(h, true);
         }
         self.genie.tick();
+        self.env.genie = self.genie.running();
 
         // Click outside the Control Center closes it.
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
