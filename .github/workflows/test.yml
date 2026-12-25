@@ -33,3 +33,10 @@ jobs:
 
       - name: Test
         run: cargo test --locked
+
+      # The release is built without debug assertions and for ARM64 too: catch errors that only
+      # show up there before the merge.
+      - name: Check the release build
+        run: |
+          rustup target add aarch64-pc-windows-msvc
+          cargo check --release --locked --target aarch64-pc-windows-msvc
