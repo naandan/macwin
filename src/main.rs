@@ -9,6 +9,7 @@ mod config;
 mod control;
 mod dialog;
 mod dock;
+mod genie;
 mod gfx;
 mod glass;
 mod hello;
@@ -18,6 +19,7 @@ mod launchpad;
 mod locpicker;
 mod menu;
 mod menubar;
+mod meter;
 mod notify;
 mod osd;
 mod pager;
@@ -53,6 +55,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{ABE_BOTTOM, ABE_TOP, HDROP};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::config::{AppEntry, Config, WIDGET_KINDS};
@@ -144,8 +147,7 @@ pub struct Env {
     pub actions: Vec<Action>,
     pub active_name: String,
     pub active_hwnd: HWND,
-    /// (cpu 0..1, ram 0..1, ram used GB, ram total GB)
-    pub stats: (f32, f32, f32, f32),
+    pub load: meter::Load,
     /// Menu bar height (logical), 0 when disabled.
     pub mb_h: f32,
     /// Physical y of the Dock's bottom edge.
@@ -182,7 +184,10 @@ struct App {
     bright: bright::Bright,
     osd: osd::Osd,
     panel: Option<panel::Panel>,
-    cpu: util::CpuMeter,
+    meter: std::sync::Arc<std::sync::Mutex<meter::Load>>,
+    /// The screen or the work area changed.
+    new_screen: bool,
+    genie: genie::Genie,
     last_frame: Instant,
     last_vol_poll: Instant,
     last_slow: Instant,
@@ -243,7 +248,7 @@ impl App {
             actions: Vec::new(),
             active_name: "File Explorer".into(),
             active_hwnd: HWND::default(),
-            stats: (0.0, 0.0, 0.0, 0.0),
+            load: Default::default(),
             mb_h: 0.0,
             dock_bottom: 0,
             glass: Default::default(),
@@ -276,7 +281,9 @@ impl App {
             bright: bright::Bright::spawn(),
             osd,
             panel: None,
-            cpu: util::CpuMeter::default(),
+            meter: meter::spawn(),
+            new_screen: false,
+            genie: Default::default(),
             last_frame: Instant::now(),
             last_vol_poll: Instant::now(),
             last_slow: Instant::now() - Duration::from_secs(10),
@@ -314,7 +321,6 @@ impl App {
         self.preview = None;
         self.panel = None;
         tray::enable(self.cfg.menubar.enabled && self.cfg.menubar.show_background);
-        self.widgets.clear();
         self.island = None;
         self.menubar = None;
         self.mb_bar = None;
@@ -325,6 +331,7 @@ impl App {
             taskbar::restore();
         }
         self.env.cfg = self.cfg.clone();
+        self.genie.set(&self.cfg.dock.minimize_effect);
         set_style(&self.cfg.appearance);
         self.env.dark = effective_dark(&self.cfg);
         self.compute_layout();
@@ -339,8 +346,19 @@ impl App {
         self.cc.relayout(&self.env);
         self.osd.relayout(&self.env);
         self.notify.relayout(&self.env);
-        for (i, w) in self.cfg.widgets.iter().enumerate() {
-            self.widgets.push(widgets::Widget::new(&self.env, i, w));
+        // Widgets that stay keep their window, or they would blink.
+        let mut old = std::mem::take(&mut self.widgets);
+        for (i, c) in self.cfg.widgets.iter().enumerate() {
+            let w = match old.iter().position(|w| w.is(&c.kind)) {
+                Some(n) => {
+                    let mut w = old.swap_remove(n);
+                    w.idx = i;
+                    w.configure(&self.env, c);
+                    w
+                }
+                None => widgets::Widget::new(&self.env, i, c),
+            };
+            self.widgets.push(w);
         }
         self.update_appbars();
         let _ = self.tx.send(Cmd::SetLocation(self.cfg.location.latitude, self.cfg.location.longitude));
@@ -419,6 +437,7 @@ impl App {
         set_style(&self.cfg.appearance);
         self.env.dark = effective_dark(&self.cfg);
         self.env.cfg = self.cfg.clone();
+        self.genie.set(&self.cfg.dock.minimize_effect);
         if bar {
             self.compute_layout();
             if let Some(m) = &mut self.menubar {
@@ -532,6 +551,9 @@ impl App {
             self.last_fg_rect = now;
             let own = self.own_hwnds();
             self.env.fg_rect = util::foreground_rect(&own);
+            if let Some(r) = self.env.fg_rect {
+                self.genie.track(util::foreground(), r);
+            }
         }
 
         // The keys count even when the volume can't go any further.
@@ -560,8 +582,7 @@ impl App {
                 self.env.sound_name = self.audio.name();
             }
             self.env.fullscreen = util::foreground_fullscreen(&self.own_hwnds());
-            let (ram, used, total) = util::memory();
-            self.env.stats = (self.cpu.sample(), ram, used, total);
+            self.env.load = self.meter.lock().unwrap().clone();
             self.dock.refresh_running();
             self.migrate_pins();
             if let Ok(p) = std::env::var("MACWIN_STATE") {
@@ -570,13 +591,20 @@ impl App {
             if self.cfg.dock.hide_taskbar {
                 taskbar::hide(); // re-hide if Explorer restarted or showed it
             }
-            for w in &self.widgets {
-                w.surf.place_above_desktop();
-            }
+            self.place_widgets(true);
             if self.env.clock.sec % 5 == 0 {
                 self.refresh_backdrop();
             }
         }
+
+        if std::mem::take(&mut self.new_screen) {
+            self.relayout();
+        }
+        self.place_widgets(false);
+        if let Some(h) = self.genie.wanted() {
+            self.genie(h, true);
+        }
+        self.genie.tick();
 
         // Click outside the Control Center closes it.
         let down = unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000 != 0;
@@ -797,6 +825,7 @@ impl App {
             s += &format!("display name={:?} level={:.2}\n", d.name, d.level);
         }
         s += &format!("volume={:?} output={:?} osd={}\n", self.env.vol, self.audio.name(), self.osd.surf.is_visible());
+        s += &format!("genie={}\nspeed={:.0}/{:.0} cpu={:.2}\n", self.genie.note, self.env.load.now.down, self.env.load.now.up, self.env.load.now.cpu);
         s += &format!("panel={:?} cc={} active={:?}\n", self.env.panel, self.cc.is_open(), util::window_title(self.env.active_hwnd));
         s += &tray::state();
         s += &self.menubar.as_ref().map(|m| m.state(self.env.scr.s)).unwrap_or_default();
@@ -912,7 +941,7 @@ impl App {
             w.aumid.as_ref().is_some_and(|a| a.eq_ignore_ascii_case(id)) || target.as_ref() == Some(&w.exe)
         });
         match win {
-            Some(w) => unsafe { util::bring_front(w.hwnd) },
+            Some(w) => genie::open(w.hwnd),
             None if !id.is_empty() => self.launch_app(id),
             None => {}
         }
@@ -1044,13 +1073,20 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        let old = (self.env.scr.mon, self.env.scr.s, self.env.dock_bottom);
+        self.compute_layout();
+        if old == (self.env.scr.mon, self.env.scr.s, self.env.dock_bottom) {
+            return; // only the space left for other windows changed
+        }
         self.popup = None;
         self.preview = None;
         self.launchpad = None;
         self.spotlight = None;
         self.panel = None;
-        self.compute_layout();
         self.refresh_look();
+        for (w, c) in self.widgets.iter_mut().zip(&self.cfg.widgets) {
+            w.configure(&self.env, c);
+        }
         self.dock.relayout(&self.env);
         if let Some(m) = &mut self.menubar {
             m.relayout(&self.env);
@@ -1062,6 +1098,22 @@ impl App {
         self.osd.relayout(&self.env);
         self.notify.relayout(&self.env);
         self.update_appbars();
+    }
+
+    /// Animate `h` into or out of its Dock icon.
+    fn genie(&mut self, h: HWND, open: bool) {
+        let icon = self.dock.icon_rect(h);
+        self.genie.start(h, self.env.scr.mon, icon, &self.cfg.dock.minimize_effect, open);
+    }
+
+    /// Keep the widgets just above the desktop. Show Desktop raises it: follow at the next frame.
+    fn place_widgets(&self, all: bool) {
+        let v: Vec<HWND> = self.widgets.iter().filter(|w| w.surf.is_visible()).map(|w| w.surf.hwnd).collect();
+        match win::widget_order(&v) {
+            win::Order::Right => {}
+            win::Order::Loose if !all => {}
+            _ => self.widgets.iter().for_each(|w| w.surf.place_above_desktop()),
+        }
     }
 
     /// Change the configuration, save and apply it.
@@ -1751,6 +1803,11 @@ fn frame_clock(host: isize) {
     }
 }
 
+/// Some window is being minimized.
+unsafe extern "system" fn minimized(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    with_app(|a| a.genie(hwnd, false));
+}
+
 /// Sent to every window when Explorer has started its taskbar.
 fn taskbar_created() -> u32 {
     static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -1854,15 +1911,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.mb_bar.iter_mut().chain(&mut a.dock_bar).for_each(|b| b.register_again());
             }
         }),
+        // Every window of ours gets these: handled once, at the next frame.
         WM_DISPLAYCHANGE | WM_DPICHANGED => with_app(|a| {
-            a.relayout();
-            if msg == WM_DISPLAYCHANGE {
+            a.new_screen = true;
+            if msg == WM_DISPLAYCHANGE && hwnd == a.host.hwnd {
                 a.bright.refresh();
             }
         }),
         // Theme switched in Windows Settings: react at once instead of at the next poll.
         WM_SETTINGCHANGE if wp.0 == 0 => with_app(|a| a.last_slow = Instant::now() - Duration::from_secs(5)),
-        WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => with_app(|a| a.relayout()),
+        WM_SETTINGCHANGE if wp.0 == SPI_SETWORKAREA.0 as usize => with_app(|a| a.new_screen = true),
         _ => {}
     }
     DefWindowProcW(hwnd, msg, wp, lp)
@@ -1929,11 +1987,13 @@ fn main() {
         let _ = RegisterHotKey(host_hwnd, HK_DOCK, mods, b'D' as u32);
         APP.with(|a| *a.borrow_mut() = Some(app));
 
+        let hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(minimized), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        let _ = UnhookWinEvent(hook);
         APP.with(|a| a.borrow_mut().take());
         taskbar::restore();
     }

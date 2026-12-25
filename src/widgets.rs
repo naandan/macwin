@@ -61,8 +61,13 @@ impl Widget {
             near_corner: false,
             ghost: None,
         };
+        w.surf.keep_in_peek();
         w.configure(env, cfg);
         w
+    }
+
+    pub fn is(&self, kind: &str) -> bool {
+        self.kind == kind
     }
 
     /// Adopt position and size from the config.
@@ -77,9 +82,10 @@ impl Widget {
 
     fn set_size(&mut self, env: &Env, size: f32) {
         let size = size.clamp(WIDGET_MIN, WIDGET_MAX);
-        if size != self.size {
+        let scale = env.scr.s * size / SIZE;
+        if size != self.size || scale != self.surf.cv.s {
             self.size = size;
-            self.surf.resize(SIZE + 2.0 * M, SIZE + 2.0 * M, env.scr.s * size / SIZE);
+            self.surf.resize(SIZE + 2.0 * M, SIZE + 2.0 * M, scale);
         }
     }
 
@@ -107,7 +113,7 @@ impl Widget {
                 "weather" => format!("{:?}{}", env.sys.weather, env.cfg.location.city),
                 "prayer" => format!("{}{}{:?}", c.hm(), env.cfg.location.city, env.sys.weather.as_ref().map(|w| w.utc_offset)),
                 "battery" => format!("{:?}", env.battery),
-                "system" => format!("{:.0}{:.0}", env.stats.0 * 100.0, env.stats.1 * 100.0),
+                "system" => format!("{:.0}{:.0}", env.load.now.cpu * 100.0, env.load.now.ram * 100.0),
                 _ => String::new(),
             }
         );
@@ -207,8 +213,8 @@ impl Widget {
                         self.report(env);
                     } else if self.moved && env.cfg.widget_grid {
                         (self.surf.x, self.surf.y) = self.cell(env);
+                        self.paint(env); // the glass shows another part of the wallpaper
                         self.surf.present(1.0, 0);
-                        self.key.clear(); // the glass shows another part of the wallpaper
                         self.report(env);
                     } else if self.moved {
                         // Snap to an 8px grid.
@@ -218,6 +224,7 @@ impl Widget {
                         let ly = snap((self.surf.y - env.scr.mon.top) as f32 / s + m);
                         self.surf.x = env.scr.mon.left + (lx * s).round() as i32;
                         self.surf.y = env.scr.mon.top + (ly * s).round() as i32;
+                        self.paint(env);
                         self.surf.present(1.0, 0);
                         self.report(env);
                     } else {
@@ -545,7 +552,8 @@ fn system(cv: &mut Canvas, env: &Env, o: (i32, i32)) {
     let (fg, sub) = bg(cv, env, o);
     let track = theme(env.dark).fill;
     cv.text(M + 14.0, M + 24.0, "System", 13.5, W::Semibold, fg, Align::Left);
-    let (cpu, ram, used, total) = env.stats;
+    let l = &env.load;
+    let (cpu, ram, used, total) = (l.now.cpu, l.now.ram, l.ram_used, l.ram_total);
     let items = [
         ("CPU", cpu, Rgba(10, 132, 255, 255), format!("{:.0}%", cpu * 100.0)),
         ("Memory", ram, Rgba(191, 90, 242, 255), format!("{used:.1}/{total:.0} GB")),

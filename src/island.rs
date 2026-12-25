@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::gfx::*;
 use crate::hello;
 use crate::pager::Pager;
+use crate::meter::{speed, PAST};
 use crate::prayer;
 use crate::symbols::Sym;
 use crate::sys::{Cmd, Media};
@@ -351,8 +352,14 @@ impl Island {
     fn turns(env: &Env) -> Vec<Turn> {
         let n = &env.cfg.notch;
         let mut v = Vec::new();
-        if n.show_weather || n.show_battery {
+        if n.show_weather && env.sys.weather.is_some() {
             v.push(Turn::Weather);
+        }
+        if n.show_battery && env.battery.is_some() {
+            v.push(Turn::Battery);
+        }
+        if n.show_system {
+            v.push(Turn::System);
         }
         if n.show_prayer {
             v.push(Turn::Prayer);
@@ -467,7 +474,7 @@ impl Island {
         moving |= turning;
 
         let key = format!(
-            "{}{}{}{}{}{:?}{}{}{}{:?}{:?}{:?}{:.0}{:.0}{:?}{}{:?}{}{:?}{}",
+            "{}{}{}{}{}{:?}{}{}{}{:?}{:?}{:?}{:.0}{:.0}{:?}{}{:?}{}{:?}{}{}{}",
             env.bd_gen,
             self.mode as u8,
             env.clock.hm(),
@@ -480,14 +487,16 @@ impl Island {
             self.pressed,
             env.sys.weather,
             self.pager.page,
-            env.stats.0 * 100.0,
-            env.stats.1 * 100.0,
+            env.load.now.cpu * 100.0,
+            env.load.now.ram * 100.0,
             self.hover,
             self.timer.map(|t| mmss(t.left())).unwrap_or_default(),
             self.toast,
             (clock / TURN) as u32,
             self.seeking,
             self.shelf.len(),
+            speed(env.load.now.down),
+            speed(env.load.now.up),
         );
         if !(moving || animate_eq || greeting || key != self.last_key) {
             return;
@@ -503,7 +512,7 @@ impl Island {
 
     /// Render a given state without presenting (for `--snapshot`).
     /// mode: 0 collapsed, 1 volume, 2 track, 3..=10 expanded pages, 11 hello, 12 alert,
-    /// 13 collapsed with the next prayer, 14 with a timer.
+    /// 13 collapsed with the next prayer, 14 with a timer, 15 battery, 16 system monitor.
     pub fn snapshot(&mut self, env: &Env, mode: u8) -> &tiny_skia::Pixmap {
         self.mode = match mode {
             0 => Mode::Collapsed,
@@ -511,10 +520,16 @@ impl Island {
             2 => Mode::Track,
             11 => Mode::Hello,
             12 => Mode::Toast,
-            13 | 14 => Mode::Collapsed,
+            13..=16 => Mode::Collapsed,
             _ => Mode::Expanded,
         };
-        self.turn = Some((mode == 13) as usize);
+        let want = match mode {
+            13 => Turn::Prayer,
+            15 => Turn::Battery,
+            16 => Turn::System,
+            _ => Turn::Weather,
+        };
+        self.turn = Self::turns(env).iter().position(|t| *t == want).or(Some(0));
         self.timer = matches!(mode, 7 | 14).then(|| Timer { total: 1500.0, left: 1122.0, end: None });
         self.toast = Some(Toast { sym: Sym::Crescent, color: Rgba(48, 209, 128, 255), title: "Dhuhr".into(), sub: "in 10 minutes".into() });
         self.hello = None;
@@ -843,6 +858,8 @@ fn notch_path(p: Rect, r: f32, f: f32) -> Option<tiny_skia::Path> {
 #[derive(Clone, Copy, PartialEq)]
 enum Turn {
     Weather,
+    Battery,
+    System,
     Prayer,
 }
 
@@ -898,27 +915,33 @@ fn turn(cv: &mut Canvas, env: &Env, t: Turn, p: Rect) {
             if let Some(w) = env.sys.weather.as_ref().filter(|_| env.cfg.notch.show_weather) {
                 weather_icon(cv, p.x + 22.0, cy, 17.0, w.code, w.is_day);
                 cv.text(p.x + 36.0, cy + 4.5, &degrees(env, w.temp), 12.5, W::Semibold, WHITE, Align::Left);
+                let city = cv.elide(&env.cfg.location.city, 12.5, W::Semibold, p.w - 86.0);
+                cv.text(p.x + p.w - 15.0, cy + 4.5, &city, 12.5, W::Semibold, WHITE.alpha(0.72), Align::Right);
             } else if env.mb_h <= 0.0 {
                 cv.text(p.x + 16.0, cy + 4.6, &env.clock.hm(), 13.5, W::Semibold, WHITE, Align::Left);
             }
-            if !env.cfg.notch.show_battery {
-                return;
+        }
+        Turn::Battery => {
+            let Some(b) = env.battery else { return };
+            let bh = (p.h * 0.42).min(12.0);
+            battery_icon(cv, p.x + 13.0, cy - bh / 2.0, bh * 2.2, bh, b.percent, b.charging, 1.0);
+            cv.text(p.x + 48.0, cy + 4.5, if b.charging { "Charging" } else { "Battery" }, 12.5, W::Semibold, WHITE, Align::Left);
+            cv.text(p.x + p.w - 15.0, cy + 4.5, &format!("{}%", b.percent), 12.5, W::Semibold, WHITE.alpha(0.72), Align::Right);
+        }
+        Turn::System => {
+            let l = &env.load.now;
+            // Memory needs room next to the speed.
+            let rings = [(l.cpu, CPU), (l.ram, RAM)];
+            for (i, (v, c)) in rings.into_iter().take(if p.w >= 196.0 { 2 } else { 1 }).enumerate() {
+                let x = p.x + 22.0 + i as f32 * 52.0;
+                cv.arc(x, cy, 6.4, 0.0, TAU - 0.0001, 2.6, c.alpha(0.28));
+                cv.arc(x, cy, 6.4, 0.0, TAU * v.clamp(0.02, 0.9999), 2.6, c);
+                cv.text(x + 11.5, cy + 4.2, &format!("{:.0}%", v * 100.0), 11.5, W::Semibold, WHITE, Align::Left);
             }
-            match env.battery {
-                Some(b) => {
-                    let bh = (p.h * 0.42).min(12.0);
-                    battery_icon(cv, p.x + p.w - 40.0, cy - bh / 2.0, bh * 2.2, bh, b.percent, b.charging, 1.0);
-                    cv.text(p.x + p.w - 45.0, cy + 4.3, &format!("{}%", b.percent), 11.5, W::Semibold, WHITE, Align::Right);
-                }
-                // Desktop PC: how busy it is.
-                None => {
-                    let x = p.x + p.w - 21.0;
-                    let c = Rgba(10, 132, 255, 255);
-                    cv.arc(x, cy, 6.6, 0.0, TAU - 0.0001, 2.4, c.alpha(0.3));
-                    cv.arc(x, cy, 6.6, 0.0, TAU * env.stats.0.clamp(0.02, 1.0), 2.4, c);
-                    cv.text(x - 13.0, cy + 4.3, &format!("CPU {:.0}%", env.stats.0 * 100.0), 11.5, W::Semibold, WHITE, Align::Right);
-                }
-            }
+            let txt = speed(l.down);
+            let x = p.x + p.w - 15.0;
+            cv.text(x, cy + 4.2, &txt, 11.5, W::Semibold, WHITE, Align::Right);
+            arrow(cv, x - cv.measure(&txt, 11.5, W::Semibold) - 8.0, cy, true, NET);
         }
         Turn::Prayer => {
             let (t, now, next) = prayer::today(env);
@@ -971,7 +994,7 @@ fn page_home(cv: &mut Canvas, env: &Env, media: Option<&Media>, timer: Option<&T
             b.percent as f32 / 100.0,
             if b.percent <= 20 && !b.charging { RED } else { GREEN },
         ),
-        None => (format!("CPU {:.0}%   Memory {:.0}%", env.stats.0 * 100.0, env.stats.1 * 100.0), env.stats.0, Rgba(10, 132, 255, 255)),
+        None => (format!("CPU {:.0}%   Memory {:.0}%", env.load.now.cpu * 100.0, env.load.now.ram * 100.0), env.load.now.cpu, Rgba(10, 132, 255, 255)),
     };
     let (by, bw) = (r.y + 142.0, 150.0);
     cv.text(x, by, &label, 11.5, W::Semibold, GREY, Align::Left);
@@ -1275,35 +1298,79 @@ fn page_calendar(cv: &mut Canvas, env: &Env, r: Rect) {
     }
 }
 
+const CPU: Rgba = Rgba(10, 132, 255, 255);
+const RAM: Rgba = Rgba(191, 90, 242, 255);
+const NET: Rgba = Rgba(48, 209, 88, 255);
+const UP: Rgba = Rgba(100, 210, 255, 255);
+
+fn arrow(cv: &mut Canvas, x: f32, y: f32, down: bool, c: Rgba) {
+    let k = if down { 1.0 } else { -1.0 };
+    cv.polygon(&[(x - 3.6, y - 2.6 * k), (x + 3.6, y - 2.6 * k), (x, y + 3.4 * k)], c);
+}
+
+/// Line graph of the last minute, newest on the right. `v` yields oldest first, scaled to 0..1.
+fn graph(cv: &mut Canvas, r: Rect, v: impl ExactSizeIterator<Item = f32>, c: Rgba) {
+    let n = v.len();
+    if n < 2 {
+        return;
+    }
+    let step = r.w / (PAST - 1) as f32;
+    let base = r.y + r.h;
+    let pts: Vec<(f32, f32)> = v.enumerate().map(|(i, v)| (r.x + r.w - (n - 1 - i) as f32 * step, base - v.clamp(0.0, 1.0) * r.h)).collect();
+    let mut fill = pts.clone();
+    fill.extend([(r.x + r.w, base), (pts[0].0, base)]);
+    cv.polygon(&fill, c.alpha(0.2));
+    for w in pts.windows(2) {
+        cv.line(w[0].0, w[0].1, w[1].0, w[1].1, 1.5, c);
+    }
+    let end = pts[n - 1];
+    cv.circle(end.0, end.1, 2.3, c);
+}
+
 fn page_system(cv: &mut Canvas, env: &Env, r: Rect) {
-    let grey = GREY;
-    let track = WHITE.alpha(0.14);
-    let (cpu, ram, _, _) = env.stats;
-    let vol = env.vol.map(|v| if v.1 { 0.0 } else { v.0 });
-    let mut rings: Vec<(&str, Option<f32>, Rgba, String)> = Vec::new();
-    match env.battery {
-        Some(b) => rings.push((
-            if b.charging { "Charging" } else { "Battery" },
-            Some(b.percent as f32 / 100.0),
-            if b.percent <= 20 && !b.charging { RED } else { GREEN },
-            format!("{}%", b.percent),
-        )),
-        None => rings.push(("Power", Some(1.0), GREEN, "AC".into())),
+    let l = &env.load;
+    let (gap, h) = (7.0, 75.0);
+    let w = (r.w - 36.0 - gap) / 2.0;
+    let card = |i: usize| Rect::new(r.x + 18.0 + (i % 2) as f32 * (w + gap), r.y + 14.0 + (i / 2) as f32 * (h + gap), w, h);
+    let plot = |c: Rect| Rect::new(c.x + 96.0, c.y + 15.0, w - 110.0, h - 28.0);
+
+    let cards = [
+        ("CPU", l.now.cpu, CPU, format!("Peak {:.0}%", l.past.iter().map(|s| s.cpu).fold(0.0, f32::max) * 100.0)),
+        ("Memory", l.now.ram, RAM, format!("{:.1} of {:.0} GB", l.ram_used, l.ram_total)),
+    ];
+    for (i, (label, v, col, sub)) in cards.into_iter().enumerate() {
+        let c = card(i);
+        tile(cv, c, false);
+        graph(cv, plot(c), l.past.iter().map(|s| if i == 0 { s.cpu } else { s.ram }), col);
+        cv.text(c.x + 13.0, c.y + 20.0, label, 11.5, W::Semibold, col, Align::Left);
+        cv.text(c.x + 12.0, c.y + 45.0, &format!("{:.0}%", v * 100.0), 22.0, W::Semibold, WHITE, Align::Left);
+        cv.text(c.x + 13.0, c.y + 62.0, &sub, 10.5, W::Regular, GREY, Align::Left);
     }
-    rings.push(("CPU", Some(cpu), Rgba(10, 132, 255, 255), format!("{:.0}%", cpu * 100.0)));
-    rings.push(("Memory", Some(ram), Rgba(191, 90, 242, 255), format!("{:.0}%", ram * 100.0)));
-    rings.push(("Volume", vol, Rgba(255, 159, 10, 255), vol.map(|v| format!("{:.0}", v * 100.0)).unwrap_or("—".into())));
-    let step = r.w / rings.len() as f32;
-    for (i, (label, v, col, txt)) in rings.into_iter().enumerate() {
-        let cx = r.x + step * (i as f32 + 0.5);
-        let cy = r.y + 76.0;
-        cv.arc(cx, cy, 30.0, 0.0, TAU - 0.0001, 7.0, track);
-        if let Some(v) = v {
-            cv.arc(cx, cy, 30.0, 0.0, TAU * v.clamp(0.0, 1.0), 7.0, col);
-        }
-        cv.text(cx, cy + 5.0, &txt, 13.5, W::Semibold, WHITE, Align::Center);
-        cv.text(cx, cy + 56.0, label, 12.0, W::Semibold, grey, Align::Center);
+
+    let c = card(2);
+    tile(cv, c, false);
+    // Both lines share a scale; small background traffic stays near the bottom.
+    let top = l.past.iter().map(|s| s.down.max(s.up)).fold(128.0 * 1024.0, f32::max);
+    graph(cv, plot(c), l.past.iter().map(|s| s.up / top), UP);
+    graph(cv, plot(c), l.past.iter().map(|s| s.down / top), NET);
+    cv.text(c.x + 13.0, c.y + 20.0, "Network", 11.5, W::Semibold, NET, Align::Left);
+    for (y, v, down, col) in [(42.0, l.now.down, true, NET), (61.0, l.now.up, false, UP)] {
+        arrow(cv, c.x + 17.0, c.y + y - 4.4, down, col);
+        cv.text(c.x + 26.0, c.y + y, &speed(v), 13.0, W::Semibold, WHITE, Align::Left);
     }
+
+    let c = card(3);
+    tile(cv, c, false);
+    let orange = Rgba(255, 159, 10, 255);
+    let used = if l.disk_total > 0.0 { 1.0 - l.disk_free / l.disk_total } else { 0.0 };
+    cv.text(c.x + 13.0, c.y + 20.0, "Storage", 11.5, W::Semibold, orange, Align::Left);
+    cv.text(c.x + w - 13.0, c.y + 20.0, &format!("{:.0}% used", used * 100.0), 10.5, W::Regular, GREY, Align::Right);
+    cv.text(c.x + 12.0, c.y + 45.0, &format!("{:.0} GB", l.disk_free), 22.0, W::Semibold, WHITE, Align::Left);
+    let tw = cv.measure(&format!("{:.0} GB", l.disk_free), 22.0, W::Semibold);
+    cv.text(c.x + 18.0 + tw, c.y + 45.0, "free", 12.0, W::Regular, GREY, Align::Left);
+    let (bx, bw) = (c.x + 13.0, w - 26.0);
+    cv.rrect(bx, c.y + 56.0, bw, 6.0, 3.0, WHITE.alpha(0.14));
+    cv.rrect(bx, c.y + 56.0, (bw * used).max(6.0), 6.0, 3.0, if used > 0.92 { RED } else { orange });
 }
 
 fn art(cv: &mut Canvas, m: &Media, x: f32, y: f32, sz: f32, r: f32, a: f32) {

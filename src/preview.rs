@@ -269,7 +269,7 @@ impl Preview {
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 match hit {
                     Some(Hit::Card(i)) if msg == WM_LBUTTONUP && hit == self.pressed => {
-                        unsafe { util::bring_front(self.cards[i].hwnd) };
+                        crate::genie::open(self.cards[i].hwnd);
                         self.closing = true;
                     }
                     Some(Hit::Close(i)) if hit == self.pressed => self.remove(env, i),

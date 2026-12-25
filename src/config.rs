@@ -125,6 +125,8 @@ pub struct NotchCfg {
     pub show_weather: bool,
     pub show_battery: bool,
     pub show_prayer: bool,
+    /// CPU, memory and download speed.
+    pub show_system: bool,
     /// Announce the next prayer 10 minutes ahead and when its time has come.
     pub prayer_alerts: bool,
     /// Charging, low battery, Wi-Fi, Bluetooth and Caps Lock.
@@ -148,6 +150,7 @@ impl Default for NotchCfg {
             show_weather: true,
             show_battery: true,
             show_prayer: true,
+            show_system: true,
             prayer_alerts: true,
             alerts: true,
             expand_on_hover: true,
@@ -219,6 +222,8 @@ pub struct DockCfg {
     pub separate_profiles: bool,
     /// Live window previews when the mouse rests on a running app.
     pub previews: bool,
+    /// Minimized windows move to their icon: "genie", "scale" or "off" (Windows' own animation).
+    pub minimize_effect: String,
 }
 
 impl Default for DockCfg {
@@ -241,6 +246,7 @@ impl Default for DockCfg {
             autohide: "smart".into(),
             separate_profiles: true,
             previews: true,
+            minimize_effect: "genie".into(),
         }
     }
 }
@@ -256,6 +262,8 @@ pub struct MenubarCfg {
     pub show_search: bool,
     /// Arrow with the icons of apps running in the background.
     pub show_background: bool,
+    /// Download and upload speed.
+    pub show_speed: bool,
     pub show_battery_percent: bool,
     pub show_date: bool,
     pub show_seconds: bool,
@@ -271,6 +279,7 @@ impl Default for MenubarCfg {
             show_volume: true,
             show_search: true,
             show_background: true,
+            show_speed: true,
             show_battery_percent: true,
             show_date: true,
             show_seconds: false,

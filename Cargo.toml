@@ -1,6 +1,6 @@
 [package]
 name = "macwin"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Dock, menu bar, notch, app grid and quick controls for Windows"
 authors = ["naandan"]
@@ -28,6 +28,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -46,6 +47,9 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Time",
     "Win32_Networking_WinHttp",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Foundation",

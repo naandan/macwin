@@ -236,13 +236,13 @@ pub fn focus_app(wins: &[HWND]) {
             if wins.len() > 1 {
                 // Cycle to the backmost window of this app.
                 let target = *wins.last().unwrap();
-                bring_front(target);
+                crate::genie::open(target);
             } else {
                 let _ = ShowWindow(fg, SW_MINIMIZE);
             }
             return;
         }
-        bring_front(wins[0]);
+        crate::genie::open(wins[0]);
     }
 }
 

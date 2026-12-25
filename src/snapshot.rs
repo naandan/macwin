@@ -89,7 +89,7 @@ pub fn run(dir: &str, scale: f32) {
         actions: Vec::new(),
         active_name: "File Explorer".into(),
         active_hwnd: HWND::default(),
-        stats: (0.34, 0.58, 9.3, 16.0),
+        load: sample_load(),
         mb_h: cfg.menubar.height,
         dock_bottom: mon.bottom,
         glass: Default::default(),
@@ -206,7 +206,7 @@ pub fn run(dir: &str, scale: f32) {
         for style in ["notch", "island"] {
             env.cfg.notch.style = style.into();
             notch.relayout(&env);
-            for m in 0..15u8 {
+            for m in 0..17u8 {
                 env.sys.media = matches!(m, 2..=4).then(|| media.clone());
                 let mut back = base.pm.clone();
                 stamp(&mut back, mb.snapshot(&env), 0, 0);
@@ -342,4 +342,20 @@ fn sample_notes() -> Vec<notify::Note> {
         n(3, "Photos", "photos.exe", "New memory", "A weekend in the mountains", 48),
         n(4, "Microsoft Store", "winstore.app.exe", "Updates installed", "3 apps were updated", 190),
     ]
+}
+
+/// A minute of made-up activity.
+fn sample_load() -> crate::meter::Load {
+    use crate::meter::{Sample, PAST};
+    let at = |i: usize| {
+        let t = i as f32 / 6.0;
+        Sample {
+            cpu: 0.3 + 0.14 * (t * 1.7).sin() + 0.1 * (t * 4.1).sin(),
+            ram: 0.56 + 0.02 * (t * 0.6).sin(),
+            down: (1.6 + 1.3 * (t * 0.9).sin()).max(0.02) * 1048576.0,
+            up: (0.3 + 0.25 * (t * 1.9).cos()).max(0.01) * 1048576.0,
+        }
+    };
+    let past: std::collections::VecDeque<Sample> = (0..PAST).map(at).collect();
+    crate::meter::Load { now: past[PAST - 1], ram_used: 9.3, ram_total: 16.0, disk_free: 212.0, disk_total: 476.0, past }
 }

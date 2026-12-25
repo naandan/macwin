@@ -87,6 +87,7 @@ enum Flag {
     BarVolume,
     BarSearch,
     BarBackground,
+    BarSpeed,
     SoundIndicator,
     WidgetGrid,
     CcDisplay,
@@ -104,6 +105,7 @@ enum Flag {
     Profiles,
     Previews,
     NotchPrayer,
+    NotchSystem,
     NotchPrayerAlerts,
     NotchAlerts,
     HideSystem,
@@ -126,6 +128,7 @@ enum Choice {
     NotchMaterial,
     Sort,
     Hotkey,
+    Minimize,
 }
 
 #[derive(Clone, Copy)]
@@ -199,6 +202,7 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::BarVolume => &mut c.menubar.show_volume,
         Flag::BarSearch => &mut c.menubar.show_search,
         Flag::BarBackground => &mut c.menubar.show_background,
+        Flag::BarSpeed => &mut c.menubar.show_speed,
         Flag::SoundIndicator => &mut c.sound.indicator,
         Flag::WidgetGrid => &mut c.widget_grid,
         Flag::CcDisplay => &mut c.control_center.show_display,
@@ -216,6 +220,7 @@ fn flag(c: &mut Config, f: Flag) -> Option<&mut bool> {
         Flag::Profiles => &mut c.dock.separate_profiles,
         Flag::Previews => &mut c.dock.previews,
         Flag::NotchPrayer => &mut c.notch.show_prayer,
+        Flag::NotchSystem => &mut c.notch.show_system,
         Flag::NotchPrayerAlerts => &mut c.notch.prayer_alerts,
         Flag::NotchAlerts => &mut c.notch.alerts,
         Flag::HideSystem => &mut c.launchpad.hide_system,
@@ -239,6 +244,7 @@ fn choice(c: &mut Config, k: Choice) -> &mut String {
         Choice::NotchMaterial => &mut c.notch.material,
         Choice::Sort => &mut c.launchpad.sort,
         Choice::Hotkey => &mut c.search.hotkey,
+        Choice::Minimize => &mut c.dock.minimize_effect,
     }
 }
 
@@ -296,6 +302,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                 behave.push(RowDef("Keep windows clear of the Dock", "", Toggle(Flag::Reserve)));
             }
             behave.extend([
+                RowDef("Minimize effect", "Windows shrink into their Dock icon", Seg(Choice::Minimize, &[("genie", "Genie"), ("scale", "Scale"), ("off", "Off")])),
                 RowDef("Window previews", "Rest the mouse on a running app", Toggle(Flag::Previews)),
                 RowDef("Separate browser profiles", "One icon per Chrome profile and web app", Toggle(Flag::Profiles)),
                 RowDef("Show Apps button", "", Toggle(Flag::Launchpad)),
@@ -342,6 +349,7 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
                     RowDef("Sound", "", Toggle(Flag::BarVolume)),
                     RowDef("Search", "", Toggle(Flag::BarSearch)),
                     RowDef("Background apps", "The arrow with icons of running background apps", Toggle(Flag::BarBackground)),
+                    RowDef("Internet speed", "Download and upload", Toggle(Flag::BarSpeed)),
                     RowDef("Battery percentage", "", Toggle(Flag::BarBattery)),
                 ],
             ),
@@ -389,9 +397,10 @@ fn sections(p: Pane, cfg: &Config) -> Vec<Section> {
             (
                 "Content",
                 vec![
-                    RowDef("Weather", "", Toggle(Flag::NotchWeather)),
+                    RowDef("Weather", "These take turns while nothing else is going on", Toggle(Flag::NotchWeather)),
                     RowDef("Battery", "", Toggle(Flag::NotchBattery)),
-                    RowDef("Next prayer", "Takes turns with weather and battery", Toggle(Flag::NotchPrayer)),
+                    RowDef("Next prayer", "", Toggle(Flag::NotchPrayer)),
+                    RowDef("System monitor", "CPU, memory and download speed", Toggle(Flag::NotchSystem)),
                     RowDef("Expand on hover", "Otherwise it opens on click", Toggle(Flag::NotchHover)),
                     RowDef("Volume changes", "Otherwise at the bottom of the screen", Toggle(Flag::NotchVolume)),
                     RowDef("Song changes", "", Toggle(Flag::NotchTrack)),

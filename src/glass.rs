@@ -180,8 +180,12 @@ impl Store {
         if key == self.key {
             return false;
         }
+        let img = load_wallpaper().map(Icon::new);
+        if img.is_none() && self.img.is_some() && wallpaper_spi().is_some() {
+            return false; // still being written: keep the old picture and try again
+        }
         self.key = key;
-        self.img = load_wallpaper().map(Icon::new);
+        self.img = img;
         self.cache.clear();
         true
     }

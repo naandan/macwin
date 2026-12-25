@@ -1,0 +1,282 @@
+//! Windows shrink into their Dock icon when minimized and grow out of it again, like on macOS.
+//! The picture is the window's live DWM thumbnail, cut into thin rows that each get a place of
+//! their own on a see-through window over the whole screen.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::time::Instant;
+
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util;
+
+const CLASS: PCWSTR = w!("MacWinGenie");
+const ROWS: usize = 72;
+const SECS: f32 = 0.42;
+
+/// Animations wanted (setting), for `open`.
+static ON: AtomicBool = AtomicBool::new(false);
+/// Minimized window to bring back.
+static WANTED: AtomicIsize = AtomicIsize::new(0);
+
+/// Bring `h` to the front; a minimized window comes out of the Dock first.
+pub fn open(h: HWND) {
+    if ON.load(Ordering::Relaxed) && util::is_minimized(h) {
+        WANTED.store(h.0 as isize, Ordering::Relaxed);
+    } else {
+        unsafe { util::bring_front(h) };
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn mix(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+type Edges = (f32, f32, f32, f32);
+
+/// Edge of row `v` (0 = top of the window, 1 = bottom) at time `t`: (left, right, y).
+fn edge(from: Edges, to: Edges, genie: bool, v: f32, t: f32) -> (f32, f32, f32) {
+    let ((l, top, r, bottom), (tl, ttop, tr, tbottom)) = (from, to);
+    if !genie {
+        let e = smooth(t);
+        return (mix(l, tl, e), mix(r, tr, e), mix(mix(top, bottom, v), mix(ttop, tbottom, v), e));
+    }
+    // First the lower edge is sucked in, then the rest slides after it.
+    let y0 = mix(top, tbottom, smooth((t - 0.22) / 0.78));
+    let y1 = mix(bottom, tbottom, smooth(t / 0.55));
+    let y = mix(y0, y1, v);
+    let bend = smooth(t / 0.45) * smooth((y - top) / (ttop - top).max(1.0));
+    (mix(l, tl, bend), mix(r, tr, bend), y)
+}
+
+struct Run {
+    hwnd: HWND,
+    host: HWND,
+    rows: Vec<isize>,
+    /// Size of the thumbnail's picture.
+    size: (i32, i32),
+    from: Edges,
+    to: Edges,
+    genie: bool,
+    open: bool,
+    start: Instant,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        unsafe {
+            for id in &self.rows {
+                let _ = DwmUnregisterThumbnail(*id);
+            }
+            let _ = DestroyWindow(self.host);
+        }
+    }
+}
+
+unsafe extern "system" fn host_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => DefWindowProcW(h, msg, w, l),
+    }
+}
+
+/// Windows' own animation for a window, off while ours takes its place.
+fn native(h: HWND, on: bool) -> Result<()> {
+    let off = BOOL(!on as i32);
+    unsafe { DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const c_void, 4) }
+}
+
+impl Run {
+    fn new(hwnd: HWND, mon: RECT, frame: RECT, icon: RECT, genie: bool, open: bool) -> Result<Run> {
+        unsafe {
+            let inst = GetModuleHandleW(None)?;
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(host_proc),
+                hInstance: inst.into(),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc); // fails harmlessly the second time
+            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+            let host = CreateWindowExW(ex, CLASS, w!(""), WS_POPUP, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, None, None, inst, None)?;
+            let rel = |r: RECT| ((r.left - mon.left) as f32, (r.top - mon.top) as f32, (r.right - mon.left) as f32, (r.bottom - mon.top) as f32);
+            let mut run = Run { hwnd, host, rows: Vec::new(), size: (0, 0), from: rel(frame), to: rel(icon), genie, open, start: Instant::now() };
+            for _ in 0..if genie { ROWS } else { 1 } {
+                run.rows.push(DwmRegisterThumbnail(host, hwnd)?);
+            }
+            let s = DwmQueryThumbnailSourceSize(run.rows[0])?;
+            run.size = (s.cx, s.cy);
+            // No picture was kept of it.
+            if s.cx * 2 < frame.right - frame.left || s.cy * 2 < frame.bottom - frame.top {
+                return Err(E_FAIL.into());
+            }
+            run.draw(if open { 1.0 } else { 0.0 });
+            let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
+            Ok(run)
+        }
+    }
+
+    fn draw(&self, t: f32) {
+        crate::win::PRESENTS.fetch_add(1, Ordering::Relaxed); // keeps the frame clock at full speed
+        let n = self.rows.len() as f32;
+        // Gone into the icon at the very end.
+        let opacity = (255.0 * ((1.0 - t) / 0.12).clamp(0.0, 1.0)) as u8;
+        for (i, id) in self.rows.iter().enumerate() {
+            let (a, b) = (i as f32 / n, (i + 1) as f32 / n);
+            let (l0, r0, y0) = edge(self.from, self.to, self.genie, a, t);
+            let (l1, r1, y1) = edge(self.from, self.to, self.genie, b, t);
+            let h = self.size.1 as f32;
+            let dst = RECT {
+                left: ((l0 + l1) / 2.0).round() as i32,
+                top: y0.round() as i32,
+                right: ((r0 + r1) / 2.0).round() as i32,
+                bottom: y1.round() as i32,
+            };
+            let p = DWM_THUMBNAIL_PROPERTIES {
+                dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                rcDestination: dst,
+                rcSource: RECT { left: 0, top: (a * h) as i32, right: self.size.0, bottom: ((b * h) as i32).max((a * h) as i32 + 1) },
+                opacity,
+                fVisible: (dst.bottom > dst.top && dst.right > dst.left).into(),
+                ..Default::default()
+            };
+            unsafe {
+                let _ = DwmUpdateThumbnailProperties(*id, &p);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Genie {
+    run: Option<Run>,
+    /// Last visible frame of windows that were in front.
+    seen: HashMap<isize, RECT>,
+    /// Window whose Windows animation is off.
+    muted: Option<HWND>,
+    /// What happened last, for `state`.
+    pub note: String,
+}
+
+impl Genie {
+    /// `effect`: "genie", "scale" or "off".
+    pub fn set(&mut self, effect: &str) {
+        let on = effect != "off";
+        ON.store(on, Ordering::Relaxed);
+        if !on {
+            self.mute(None);
+            self.run = None;
+        }
+    }
+
+    fn mute(&mut self, h: Option<HWND>) {
+        if self.muted == h {
+            return;
+        }
+        if let Some(old) = self.muted.take() {
+            let _ = native(old, true);
+        }
+        if let Some(h) = h {
+            let r = native(h, false);
+            self.note = format!("mute {r:?}");
+            self.muted = r.is_ok().then_some(h);
+        }
+    }
+
+    /// The window in front and where it is.
+    pub fn track(&mut self, h: HWND, frame: RECT) {
+        if !ON.load(Ordering::Relaxed) {
+            return;
+        }
+        self.mute(Some(h));
+        if self.seen.len() > 200 {
+            self.seen.retain(|h, _| unsafe { IsWindow(HWND(*h as *mut _)) }.as_bool());
+        }
+        self.seen.insert(h.0 as isize, frame);
+    }
+
+    /// Window to bring back that was asked for since the last call.
+    pub fn wanted(&self) -> Option<HWND> {
+        let h = WANTED.swap(0, Ordering::Relaxed);
+        (h != 0).then_some(HWND(h as *mut _))
+    }
+
+    pub fn start(&mut self, h: HWND, mon: RECT, icon: Option<RECT>, effect: &str, open: bool) {
+        self.finish();
+        let run = match (icon, self.seen.get(&(h.0 as isize))) {
+            (Some(icon), Some(frame)) if ON.load(Ordering::Relaxed) => Run::new(h, mon, *frame, icon, effect != "scale", open),
+            _ => Err(E_FAIL.into()),
+        };
+        self.note = format!("start open={open} {:?}", run.as_ref().map(|r| (r.size, r.from, r.to)).map_err(|e| e.code()));
+        match run {
+            Ok(r) => self.run = Some(r),
+            Err(_) if open => unsafe { util::bring_front(h) },
+            Err(_) => {}
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(r) = self.run.take() {
+            if r.open {
+                r.draw(0.0);
+                let _ = native(r.hwnd, false);
+                unsafe { util::bring_front(r.hwnd) };
+                let _ = native(r.hwnd, true);
+                self.muted = None;
+                // Until the window itself has been drawn.
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
+        }
+    }
+
+    pub fn tick(&mut self) {
+        let Some(r) = &self.run else { return };
+        let t = r.start.elapsed().as_secs_f32() / SECS;
+        if t >= 1.0 {
+            self.finish();
+        } else {
+            r.draw(if r.open { 1.0 - t } else { t });
+        }
+    }
+}
+
+impl Drop for Genie {
+    fn drop(&mut self) {
+        self.finish();
+        self.mute(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ends_meet() {
+        let (from, to) = ((100.0, 50.0, 900.0, 650.0), (480.0, 700.0, 530.0, 750.0));
+        for genie in [true, false] {
+            assert_eq!(edge(from, to, genie, 0.0, 0.0), (100.0, 900.0, 50.0));
+            assert_eq!(edge(from, to, genie, 1.0, 0.0), (100.0, 900.0, 650.0));
+            let (l, r, y) = edge(from, to, genie, 1.0, 1.0);
+            assert_eq!((l.round(), r.round(), y.round()), (480.0, 530.0, 750.0));
+            // Rows never fold over each other.
+            for t in 0..=20 {
+                let y: Vec<f32> = (0..=72).map(|i| edge(from, to, genie, i as f32 / 72.0, t as f32 / 20.0).2).collect();
+                assert!(y.windows(2).all(|w| w[1] >= w[0] - 0.01));
+            }
+        }
+    }
+}

@@ -523,7 +523,7 @@ impl Dock {
     pub fn state(&self) -> String {
         let mut s = String::new();
         for (i, it) in self.items.iter().enumerate().filter(|x| x.1.key.is_some()) {
-            s += &format!("dock {:?} key={} windows={} badge={}\n", it.name, it.key.as_deref().unwrap_or(""), self.item_windows(i).len(), it.badge.is_some());
+            s += &format!("dock {:?} key={} windows={} badge={} x={}\n", it.name, it.key.as_deref().unwrap_or(""), self.item_windows(i).len(), it.badge.is_some(), self.geo.get(i).map_or(0, |g| self.surf.x + ((g.0 + g.2 / 2.0) * self.s) as i32));
         }
         for (w, k) in self.windows.iter().zip(&self.keys) {
             s += &format!("window {:?} exe={} aumid={:?} inst={:?} relaunch={:?} key={k}\n", util::window_title(w.hwnd), w.exe, w.aumid, w.inst, w.relaunch.as_ref().map(|r| (&r.aumid, &r.command)));
@@ -541,6 +541,15 @@ impl Dock {
         // Above the fully magnified icon, so the panel never covers it.
         let top = self.base_panel.y + PAD - self.size() * (self.mag() - 1.0);
         Some((i, self.surf.x + ((x + sz / 2.0) * self.s) as i32, self.surf.y + (top * self.s) as i32))
+    }
+
+    /// Icon of the app that owns `h`, on the screen.
+    pub fn icon_rect(&self, h: HWND) -> Option<RECT> {
+        let i = (0..self.items.len()).find(|i| self.item_windows(*i).contains(&h))?;
+        let &(x, _, sz) = self.geo.get(i)?;
+        let px = |v: f32| (v * self.s) as i32;
+        let bottom = self.surf.y + px(self.base_panel.y + self.base_panel.h - PAD);
+        Some(RECT { left: self.surf.x + px(x), right: self.surf.x + px(x + sz), top: bottom - px(self.size()), bottom })
     }
 
     /// Program to start for another window or profile.
