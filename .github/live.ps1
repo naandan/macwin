@@ -44,8 +44,8 @@ function Bars($n) {
   $w = powershell -NoProfile -Command "Add-Type -A System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.ToString()"
   "BARS $n : $($r -join ' | ') work=$w"
 }
-Add-Type -ReferencedAssemblies System.Drawing.Common, System.Drawing.Primitives, System.Collections, System.Threading.Thread, System.Runtime @"
-using System; using System.Text; using System.Drawing; using System.Collections.Generic; using System.Threading; using System.Diagnostics; using System.Runtime.InteropServices;
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Threading; using System.Diagnostics; using System.Runtime.InteropServices;
 public static class V {
   [StructLayout(LayoutKind.Sequential)] public struct P { public int x, y; }
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(P p);
@@ -71,15 +71,16 @@ public static class V {
     th.Start();
   }
   public static string Stop() { stop = true; th.Join(); return res; }
-  public static string Burst(int w, int h, int n, int gap, string file) {
-    var l = new List<Bitmap>(); var t = Stopwatch.StartNew(); var at = "";
-    for (int i = 0; i < n; i++) { var b = new Bitmap(w, h); using (var g = Graphics.FromImage(b)) g.CopyFromScreen(0, 0, 0, 0, b.Size); l.Add(b); at += t.ElapsedMilliseconds + " "; Thread.Sleep(gap); }
-    var o = new Bitmap(w / 2 * 4, h / 2 * ((n + 3) / 4)); using (var g = Graphics.FromImage(o)) for (int i = 0; i < n; i++) g.DrawImage(l[i], i % 4 * (w / 2), i / 4 * (h / 2), w / 2, h / 2);
-    o.Save(file, System.Drawing.Imaging.ImageFormat.Jpeg); return at;
-  }
 }
 "@
 function Sheet($n) { "SHEET $n"; [Convert]::ToBase64String([IO.File]::ReadAllBytes("$T\$n.jpg"), "InsertLineBreaks"); "END" }
+function Burst($n) {
+  $l = @(foreach ($i in 1..12) { New-Object System.Drawing.Bitmap 1024, 768 }); $t = [Diagnostics.Stopwatch]::StartNew(); $at = @()
+  foreach ($x in $l) { $g = [System.Drawing.Graphics]::FromImage($x); $g.CopyFromScreen(0, 0, 0, 0, $x.Size); $g.Dispose(); $at += $t.ElapsedMilliseconds; Start-Sleep -m 5 }
+  $o = New-Object System.Drawing.Bitmap 2048, 1152; $g = [System.Drawing.Graphics]::FromImage($o)
+  foreach ($i in 0..11) { $g.DrawImage($l[$i], ($i % 4) * 512, [Math]::Floor($i / 4) * 384, 512, 384) }
+  $g.Dispose(); $o.Save("$T\$n.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg); "at $at"; Sheet $n
+}
 function Blinks($name, $exe) {
   $p = Start-Process $exe -PassThru -RedirectStandardError "$T\err_$name.txt"; Start-Sleep 9
   $h = [V]::FindWindow("MacWinLayer", "MacWin Host")
@@ -99,9 +100,9 @@ $note = Start-Process notepad -PassThru; Start-Sleep 4
 $h = (Get-Process notepad | Where-Object MainWindowHandle -ne 0)[0].MainWindowHandle
 [V]::MoveWindow($h, 180, 90, 640, 430, $true) | Out-Null; [V]::SetForegroundWindow($h) | Out-Null; Start-Sleep 2
 State "^genie"
-[V]::ShowWindowAsync($h, 6) | Out-Null; "at $([V]::Burst(1024, 768, 12, 5, "$T\min.jpg"))"; Sheet "min"; State "^genie"
+[V]::ShowWindowAsync($h, 6) | Out-Null; Burst "min"; State "^genie"
 $d = [int]((State "^dock.*Notepad|^item.*Notepad") -replace '.*x=(\d+).*', '$1'); "dock x=$d"
-if ($d) { MoveTo $d 730; Start-Sleep -m 600; Click; "at $([V]::Burst(1024, 768, 12, 5, "$T\open.jpg"))"; Sheet "open"; "front: $(Fg)"; State "^genie" }
+if ($d) { MoveTo $d 730; Start-Sleep -m 600; Click; Burst "open"; "front: $(Fg)"; State "^genie" }
 "--- meter"; State "^speed"; Invoke-WebRequest "https://github.com/naandan/macwin/releases/download/v1.1.0/SHA256SUMS" -OutFile "$T\x" -ErrorAction SilentlyContinue
 MoveTo 512 10; Start-Sleep 2; Shot "notch"
 Bars "running"; & $Exe --quit; Start-Sleep 3; "Quit cleanly: $($mac.HasExited) $($mac.ExitCode)"; Bars "after quit"
